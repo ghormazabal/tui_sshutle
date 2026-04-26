@@ -186,6 +186,24 @@ sshuttle delega la encriptación y el I/O de red a un subproceso `ssh`. Para med
 
 Para túneles `both`, cada proceso (sshuttle y `ssh -R`) tiene su propia deque de historial y su propio sparkline independiente.
 
+## Detección de caídas de túnel
+
+Cuando la VPN o la conexión de red cae, SSH puede quedar colgado indefinidamente sin emitir output ni terminar, impidiendo detectar el estado real del túnel.
+
+La TUI resuelve esto mediante dos mecanismos combinados:
+
+**1. SSH keepalive obligatorio** — sshuttle siempre arranca SSH con:
+```
+-o ServerAliveInterval=10 -o ServerAliveCountMax=3
+```
+Después de ~30 s sin respuesta del servidor, SSH termina por sí mismo, lo que a su vez termina el proceso sshuttle.
+
+**2. Watchdog en el hilo de tráfico** — cada segundo se llama `proc.poll()` sobre cada túnel activo. En cuanto el proceso termina, el estado se actualiza a `error` o `disconnected` inmediatamente, sin esperar output.
+
+**3. Marcadores de desconexión en stdout** — si sshuttle emite señales como `c : disconnected`, `connection reset by peer` o `broken pipe` antes de morir, también se capturan y el estado se actualiza al instante.
+
+El tiempo máximo de detección de caída es de aproximadamente **30 segundos** tras perder la conectividad.
+
 ## Gestión de Squid
 
 Para túneles de tipo `reverse` o `both` con `squid: true`, la TUI:

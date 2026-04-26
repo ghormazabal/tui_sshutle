@@ -20,6 +20,15 @@ _CONNECTED_MARKERS = ("connected to server", "c : connected", "ready", "listenin
 # para evitar falsos positivos con mensajes de known_hosts, etc.
 _FATAL_MARKERS = ("permission denied", "no route to host", "connection refused",
                   "name or service not known", "temporary failure in name resolution")
+# Señales de desconexión mientras el túnel ya estaba activo
+_DISCONNECT_MARKERS = (
+    "c : disconnected",
+    "c : connecting to server",   # reintento tras caída
+    "connection reset by peer",
+    "broken pipe",
+    "connection timed out",
+    "network is unreachable",
+)
 
 
 class TunnelManager:
@@ -58,8 +67,13 @@ class TunnelManager:
 
         ssh_config = os.environ.get("SSH_CONFIG_FILE")
         cmd = ["sshuttle", "-r", remote] + networks
+        # ServerAlive: SSH detecta la caída de la conexión en ~30 s y termina,
+        # lo que permite que el watchdog reporte el estado correctamente.
+        ssh_extra = "-o ServerAliveInterval=10 -o ServerAliveCountMax=3"
         if ssh_config:
-            cmd += ["--ssh-cmd", f"ssh -F {ssh_config}"]
+            cmd += ["--ssh-cmd", f"ssh {ssh_extra} -F {ssh_config}"]
+        else:
+            cmd += ["--ssh-cmd", f"ssh {ssh_extra}"]
 
         try:
             proc = subprocess.Popen(
@@ -219,6 +233,10 @@ class TunnelManager:
                 if any(m in line_lower for m in _CONNECTED_MARKERS):
                     if info["status"] not in ("disconnected",):
                         info["status"] = "connected"
+                elif info["status"] == "connected":
+                    # Detectar caída mientras ya estaba conectado
+                    if any(m in line_lower for m in _DISCONNECT_MARKERS):
+                        info["status"] = "error"
                 elif info["status"] == "connecting":
                     # Solo marcar error en fallos fatales antes de conectar
                     if any(m in line_lower for m in _FATAL_MARKERS):
@@ -338,17 +356,29 @@ class TunnelManager:
         return total if found else -1
 
     def _traffic_loop(self) -> None:
-        """Hilo daemon: muestrea tráfico de todos los túneles cada segundo."""
+        """Hilo daemon: muestrea tráfico y verifica liveness de los túneles cada segundo."""
         while True:
             time.sleep(1)
             with self._lock:
                 items = [
-                    (tid, info["process"].pid)
+                    (tid, info["process"], info["process"].pid)
                     for tid, info in self._tunnels.items()
                     if info.get("process") and info["process"].pid
                     and info["status"] in ("connecting", "connected")
                 ]
-            for tid, pid in items:
+            for tid, proc, pid in items:
+                # Watchdog: detectar proceso terminado aunque _monitor esté bloqueado
+                ret = proc.poll()
+                if ret is not None:
+                    with self._lock:
+                        if tid in self._tunnels and self._tunnels[tid]["status"] not in ("disconnected",):
+                            self._tunnels[tid]["status"] = "error" if ret != 0 else "disconnected"
+                            self._tunnels[tid]["output"].append(
+                                f"[watchdog] proceso terminó con código {ret}"
+                            )
+                    continue
+
+                # Muestreo de tráfico
                 current = self._read_proc_io_tree(pid)
                 if current < 0:
                     continue
