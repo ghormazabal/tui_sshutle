@@ -1,0 +1,20 @@
+# SSH config principal — coloca aquí tu ~/.ssh/config
+# Todos los Include deben apuntar a rutas relativas dentro de config.d/
+# El entrypoint del contenedor ajusta automáticamente las rutas.
+
+# Ejemplo de host con salto intermediario (ProxyJump)
+Host bastion-prod
+    HostName 192.168.1.10
+    User deploy
+    IdentityFile ~/.ssh/id_ed25519
+    Port 22
+
+# Ejemplo usando un jump host
+Host servidor-interno
+    HostName 10.10.5.20
+    User admin
+    ProxyJump bastion-prod
+    IdentityFile ~/.ssh/id_ed25519
+
+# Incluir configs adicionales por host (opcional)
+Include config.d/*

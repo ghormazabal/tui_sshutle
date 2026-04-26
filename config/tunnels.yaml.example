@@ -1,0 +1,36 @@
+tunnels:
+  # Ejemplo básico: un salto directo a un servidor
+  - id: mi-servidor
+    name: MI-SERVIDOR
+    description: Servidor de producción
+    remote: user@192.168.1.100        # alias de ~/.ssh/config o user@host
+    networks:
+      - 10.10.0.0/24
+      - 10.10.1.0/24
+
+  # Ejemplo con alias SSH (definido en ~/.ssh/config)
+  - id: oficina
+    name: OFICINA
+    description: Red interna de la oficina
+    remote: bastion-oficina            # alias definido en ~/.ssh/config
+    networks:
+      - 172.16.0.0/16
+
+  # Ejemplo con salto SSH intermediario (ProxyJump en ~/.ssh/config)
+  - id: datacenter
+    name: DATACENTER
+    description: Datacenter principal
+    remote: prov-dc1
+    networks:
+      - 10.50.0.0/24
+      - 10.50.1.0/24
+      - 10.50.2.0/24
+
+  # Ejemplo con hosts individuales (/32)
+  - id: db-prod
+    name: DB-PROD
+    description: Base de datos producción (host específico)
+    remote: bastion-prod
+    networks:
+      - 10.100.5.10/32
+      - 10.100.5.11/32

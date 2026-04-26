@@ -1,0 +1,15 @@
+services:
+  tui_sshutle:
+    build: .
+    image: tui_sshutle:latest
+    container_name: tui_sshutle
+    stdin_open: true
+    tty: true
+    # Host network + privilegios para que sshuttle modifique iptables del host
+    network_mode: host
+    privileged: true
+    volumes:
+      - ./config:/app/config
+      - ./config/ssh:/root/.ssh:ro
+    environment:
+      - TERM=xterm-256color

@@ -1,0 +1,44 @@
+"""ConfigManager – Carga y guarda config/tunnels.yaml."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import yaml
+
+CONFIG_FILE = Path("/app/config/tunnels.yaml")
+
+
+def _default_config() -> dict:
+    return {"tunnels": []}
+
+
+def load_config() -> dict:
+    if CONFIG_FILE.exists():
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+        return data if isinstance(data, dict) else _default_config()
+    return _default_config()
+
+
+def save_config(config: dict) -> None:
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # Copia de seguridad antes de sobreescribir
+    if CONFIG_FILE.exists():
+        CONFIG_FILE.rename(CONFIG_FILE.with_suffix(".yaml.bak"))
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        yaml.dump(config, f, default_flow_style=False, allow_unicode=True, sort_keys=False)
+
+
+def slugify(name: str) -> str:
+    """Convierte un nombre en un id seguro."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def get_tunnels() -> list[dict]:
+    return load_config().get("tunnels", [])
+
+
+def save_tunnels(tunnels: list[dict]) -> None:
+    save_config({"tunnels": tunnels})

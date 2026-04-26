@@ -1,0 +1,229 @@
+"""ConnectScreen – Lista de túneles para conectar/desconectar."""
+
+from __future__ import annotations
+
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.screen import Screen
+from textual.widgets import Header, Footer, Static, ListView, ListItem, Label, Input
+from textual.containers import Vertical
+
+from src.core.config_manager import get_tunnels
+from src.core.tunnel_manager import TunnelManager, TunnelStatus
+
+# Colores Rich por estado
+_STATUS_COLOR: dict[TunnelStatus, str] = {
+    "connected":    "bold green",
+    "connecting":   "bold yellow",
+    "error":        "bold red",
+    "disconnected": "dim white",
+}
+
+_STATUS_ICON: dict[TunnelStatus, str] = {
+    "connected":    "[+]",
+    "connecting":   "[~]",
+    "error":        "[!]",
+    "disconnected": "[ ]",
+}
+
+_STATUS_LABEL: dict[TunnelStatus, str] = {
+    "connected":    "conectado",
+    "connecting":   "conectando...",
+    "error":        "error",
+    "disconnected": "desconectado",
+}
+
+
+class ConnectScreen(Screen):
+    """Pantalla para conectar y desconectar túneles individualmente."""
+
+    BINDINGS = [
+        Binding("escape", "go_back",       "Volver"),
+        Binding("a",      "connect_all",   "Conectar todos"),
+        Binding("x",      "disconnect_all","Desconectar todos"),
+        Binding("l",      "view_log",      "Ver log"),
+    ]
+
+    CSS = """
+    ConnectScreen {
+        layout: vertical;
+    }
+
+    #connect-title {
+        text-align: center;
+        color: #1a8cff;
+        text-style: bold;
+        padding: 1 0;
+        width: 100%;
+    }
+
+    #search {
+        margin: 0 2 1 2;
+        border: solid #333355;
+    }
+
+    #search:focus {
+        border: solid #0055cc;
+    }
+
+    #tunnel-list {
+        margin: 0 2;
+        height: 1fr;
+    }
+
+    .tunnel-item {
+        padding: 0 1;
+        height: 3;
+        border-bottom: solid #1a1a2e;
+    }
+
+    .tunnel-item:focus {
+        background: #0d2240;
+    }
+
+    .tunnel-row {
+        width: 100%;
+    }
+
+    .tunnel-desc {
+        color: #555577;
+        padding-left: 5;
+    }
+
+    #connect-hint {
+        text-align: center;
+        color: #444466;
+        padding: 0 0 0 0;
+    }
+    """
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static("-- Tuneles --", id="connect-title")
+        yield Input(placeholder="Buscar por nombre, host o descripcion...", id="search")
+        yield ListView(id="tunnel-list")
+        yield Static(
+            "[bold]Enter[/bold] Conectar/Desconectar  "
+            "[bold]A[/bold] Todos  [bold]X[/bold] Desconectar todo  "
+            "[bold]L[/bold] Log  [bold]Esc[/bold] Volver",
+            id="connect-hint",
+        )
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._all_tunnels = get_tunnels()
+        self._filtered: list[dict] = list(self._all_tunnels)
+        self._build_list()
+        self.set_interval(1, self._refresh_statuses)
+
+    # ------------------------------------------------------------------
+    # Búsqueda
+    # ------------------------------------------------------------------
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        q = event.value.strip().lower()
+        if q:
+            self._filtered = [
+                t for t in self._all_tunnels
+                if q in t["name"].lower()
+                or q in t["remote"].lower()
+                or q in t.get("description", "").lower()
+            ]
+        else:
+            self._filtered = list(self._all_tunnels)
+        self._build_list()
+
+    # ------------------------------------------------------------------
+    # Construcción de lista
+    # ------------------------------------------------------------------
+
+    def _row_text(self, t: dict, status: TunnelStatus) -> str:
+        col   = _STATUS_COLOR[status]
+        icon  = _STATUS_ICON[status]
+        label = _STATUS_LABEL[status]
+        nets  = len(t.get("networks", []))
+        return (
+            f"[{col}]{icon} [{label}][/{col}]  "
+            f"[bold white]{t['name']}[/bold white]  "
+            f"[cyan]{t['remote']}[/cyan]  "
+            f"[dim]{nets} red(s)[/dim]"
+        )
+
+    def _build_list(self) -> None:
+        lv = self.query_one("#tunnel-list", ListView)
+        lv.clear()
+        tm = TunnelManager.get()
+        for t in self._filtered:
+            status: TunnelStatus = tm.get_status(t["id"])
+            lv.append(
+                ListItem(
+                    Label(self._row_text(t, status), classes="tunnel-row"),
+                    Label(t.get("description", ""), classes="tunnel-desc"),
+                    classes="tunnel-item",
+                )
+            )
+
+    def _refresh_statuses(self) -> None:
+        """Actualiza los labels de estado iterando por índice."""
+        tm = TunnelManager.get()
+        lv = self.query_one("#tunnel-list", ListView)
+        items = list(lv.query(ListItem))
+        for i, t in enumerate(self._filtered):
+            if i >= len(items):
+                break
+            status: TunnelStatus = tm.get_status(t["id"])
+            try:
+                lbl = items[i].query_one(".tunnel-row", Label)
+                lbl.update(self._row_text(t, status))
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # Selección / conexión  (ListView consume Enter → usamos el evento)
+    # ------------------------------------------------------------------
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        """Enter sobre un item: alternar conexión (identificado por índice)."""
+        lv = self.query_one("#tunnel-list", ListView)
+        idx = lv.index
+        if idx is None or idx < 0 or idx >= len(self._filtered):
+            return
+        self._toggle(self._filtered[idx])
+
+    def _toggle(self, tunnel: dict) -> None:
+        tm = TunnelManager.get()
+        status = tm.get_status(tunnel["id"])
+        if status in ("connecting", "connected"):
+            tm.disconnect(tunnel["id"])
+        else:
+            tm.connect(tunnel["id"], tunnel["remote"], tunnel.get("networks", []))
+
+    def _highlighted_tunnel(self) -> dict | None:
+        lv = self.query_one("#tunnel-list", ListView)
+        idx = lv.index
+        if idx is None or idx < 0 or idx >= len(self._filtered):
+            return None
+        return self._filtered[idx]
+
+    # ------------------------------------------------------------------
+    # Acciones de teclado
+    # ------------------------------------------------------------------
+
+    def action_connect_all(self) -> None:
+        tm = TunnelManager.get()
+        for t in self._filtered:
+            if tm.get_status(t["id"]) not in ("connecting", "connected"):
+                tm.connect(t["id"], t["remote"], t.get("networks", []))
+
+    def action_disconnect_all(self) -> None:
+        TunnelManager.get().disconnect_all()
+
+    def action_view_log(self) -> None:
+        tunnel = self._highlighted_tunnel()
+        if tunnel is None:
+            return
+        from src.ui.screens.log_screen import LogScreen
+        self.app.push_screen(LogScreen(tunnel["id"], tunnel["name"]))
+
+    def action_go_back(self) -> None:
+        self.app.pop_screen()

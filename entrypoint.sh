@@ -1,0 +1,41 @@
+#!/bin/bash
+# Copia ~/.ssh con permisos correctos y resuelve symlinks de config.d/
+# El mount :ro preserva el uid del host; SSH rechaza archivos si no es el owner.
+if [ -d /root/.ssh ]; then
+    mkdir -p /tmp/ssh_copy/config.d
+
+    # Copiar archivos directos (no symlinks)
+    find /root/.ssh -maxdepth 1 -not -type l -not -name config.d | tail -n +2 | xargs -I{} cp {} /tmp/ssh_copy/ 2>/dev/null || true
+
+    # Desreferenciar symlinks de config.d copiando el archivo destino
+    for f in /root/.ssh/config.d/*; do
+        [ -e "$f" ] && cp "$(readlink -f "$f")" "/tmp/ssh_copy/config.d/$(basename "$f")" 2>/dev/null || true
+    done
+
+    chown -R root:root /tmp/ssh_copy
+    find /tmp/ssh_copy -type d -exec chmod 700 {} \;
+    find /tmp/ssh_copy -type f -exec chmod 600 {} \;
+
+    # Forzar rutas absolutas en Include
+    sed -i 's@Include config.d/@Include /tmp/ssh_copy/config.d/@g'  /tmp/ssh_copy/config 2>/dev/null || true
+    sed -i 's@Include ~/.ssh/@Include /tmp/ssh_copy/@g'             /tmp/ssh_copy/config 2>/dev/null || true
+
+    # Redirigir UserKnownHostsFile a rutas escribibles en /tmp
+    find /tmp/ssh_copy -type f | xargs sed -i \
+        -e 's@UserKnownHostsFile ~/.ssh/@UserKnownHostsFile /tmp/ssh_copy/@g' \
+        -e 's@UserKnownHostsFile /root/.ssh/@UserKnownHostsFile /tmp/ssh_copy/@g' \
+        -e 's@userknownhostsfile /root/.ssh/@userknownhostsfile /tmp/ssh_copy/@g' \
+        2>/dev/null || true
+
+    # Añadir UserKnownHostsFile global al inicio del config para que SSH no
+    # intente escribir en /root/.ssh/known_hosts (mount :ro)
+    if ! grep -qi 'UserKnownHostsFile' /tmp/ssh_copy/config 2>/dev/null; then
+        sed -i '1s@^@UserKnownHostsFile /tmp/ssh_copy/known_hosts\n\n@' /tmp/ssh_copy/config
+    fi
+    # Crear known_hosts escribible si no existe aún
+    touch /tmp/ssh_copy/known_hosts && chmod 600 /tmp/ssh_copy/known_hosts
+
+    export SSH_CONFIG_FILE=/tmp/ssh_copy/config
+fi
+
+exec python -m src.main "$@"

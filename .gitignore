@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+config/tunnels.yaml
+config/tunnels.yaml.bak
+config/ssh/
+!config/ssh/.gitkeep
