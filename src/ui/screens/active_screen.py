@@ -30,7 +30,12 @@ _STATUS_TAG: dict[TunnelStatus, str] = {
 
 
 class TunnelRow(Vertical):
-    """Fila por túnel: encabezado + sparkline."""
+    """Fila por proceso: encabezado + sparkline.
+
+    Para túneles tipo 'both' se crean dos instancias:
+      - is_reverse=False → sshuttle (display_id = tid)
+      - is_reverse=True  → ssh -R   (display_id = tid + ':rev')
+    """
 
     DEFAULT_CSS = """
     TunnelRow {
@@ -84,46 +89,79 @@ class TunnelRow(Vertical):
     Sparkline > .sparkline--max-color {
         color: #00aaff;
     }
+
+    .sparkline-rev > .sparkline--min-color {
+        color: #1a0800;
+    }
+
+    .sparkline-rev > .sparkline--max-color {
+        color: #ff8800;
+    }
     """
 
-    def __init__(self, tunnel: dict) -> None:
+    def __init__(
+        self,
+        tunnel: dict,
+        display_id: str | None = None,
+        is_reverse: bool = False,
+    ) -> None:
         super().__init__()
-        self._t = tunnel
-        self.can_focus = True
+        self._t          = tunnel
+        self._display_id = display_id if display_id is not None else tunnel["id"]
+        self._is_reverse = is_reverse
+        # CSS IDs no pueden contener ':'
+        self._safe       = self._display_id.replace(":", "-")
+        self.can_focus   = True
 
     def compose(self) -> ComposeResult:
         t = self._t
+        if self._is_reverse:
+            detail = f"↩ :{t.get('remote_port', 3128)}"
+            name   = f"  {t['name']}"   # indentado para mostrar que es sub-fila
+        else:
+            t_type = t.get("type", "sshuttle")
+            if t_type in ("sshuttle", "both"):
+                detail = f"{len(t.get('networks', []))} red(s)"
+            else:
+                detail = f":{t.get('remote_port', 3128)}↩"
+            name = t["name"]
+
+        sp_classes = "sparkline-rev" if self._is_reverse else ""
+
         with Horizontal(classes="tr-header"):
-            yield Label(t["name"],                          classes="tr-name")
-            yield Label(t["remote"][:26],                   classes="tr-remote")
-            yield Label(f"{len(t.get('networks', []))} red(s)", classes="tr-nets")
-            yield Label("", id=f"ts-{t['id']}",            classes="tr-status")
-            yield Label("", id=f"tr-{t['id']}",            classes="tr-rate")
-        yield Sparkline([], id=f"sp-{t['id']}", summary_function=max)
+            yield Label(name,                                    classes="tr-name")
+            yield Label(t["remote"][:26],                        classes="tr-remote")
+            yield Label(detail,                                  classes="tr-nets")
+            yield Label("", id=f"ts-{self._safe}",              classes="tr-status")
+            yield Label("", id=f"tr-{self._safe}",              classes="tr-rate")
+        yield Sparkline([], id=f"sp-{self._safe}",
+                        summary_function=max, classes=sp_classes)
 
     def refresh_data(self) -> None:
-        tid = self._t["id"]
-        tm  = TunnelManager.get()
-        status: TunnelStatus = tm.get_status(tid)
-        history = tm.get_traffic_history(tid)
-        current = tm.get_traffic_current(tid)
+        tm      = TunnelManager.get()
+        status: TunnelStatus = tm.get_status(self._display_id)
+        history = tm.get_traffic_history(self._display_id)
+        current = tm.get_traffic_current(self._display_id)
 
         try:
-            self.query_one(f"#ts-{tid}", Label).update(_STATUS_TAG.get(status, status))
+            self.query_one(f"#ts-{self._safe}", Label).update(
+                _STATUS_TAG.get(status, status)
+            )
         except Exception:
             pass
 
         try:
-            rate_lbl = self.query_one(f"#tr-{tid}", Label)
+            rate_lbl = self.query_one(f"#tr-{self._safe}", Label)
             if status == "connected":
-                rate_lbl.update(f"[green]{_fmt_rate(current)}[/green]")
+                color = "yellow" if self._is_reverse else "green"
+                rate_lbl.update(f"[{color}]{_fmt_rate(current)}[/{color}]")
             else:
                 rate_lbl.update("")
         except Exception:
             pass
 
         try:
-            self.query_one(f"#sp-{tid}", Sparkline).data = history
+            self.query_one(f"#sp-{self._safe}", Sparkline).data = history
         except Exception:
             pass
 
@@ -210,6 +248,7 @@ class ActiveScreen(Screen):
     # ------------------------------------------------------------------
 
     def _active_tunnels(self) -> list[dict]:
+        """Túneles lógicos activos (excluye :rev — se expanden en _build_rows)."""
         tm = TunnelManager.get()
         return [
             t for t in self._tunnels_map.values()
@@ -232,9 +271,20 @@ class ActiveScreen(Screen):
             return
 
         for t in active:
-            row = TunnelRow(t)
-            self._rows[t["id"]] = row
-            scroll.mount(row)
+            t_type = t.get("type", "sshuttle")
+            if t_type == "both":
+                # Fila sshuttle
+                row_ssh = TunnelRow(t, display_id=t["id"], is_reverse=False)
+                self._rows[t["id"]] = row_ssh
+                scroll.mount(row_ssh)
+                # Fila reverse (indentada, naranja)
+                row_rev = TunnelRow(t, display_id=t["id"] + ":rev", is_reverse=True)
+                self._rows[t["id"] + ":rev"] = row_rev
+                scroll.mount(row_rev)
+            else:
+                row = TunnelRow(t)
+                self._rows[t["id"]] = row
+                scroll.mount(row)
 
     def _refresh(self) -> None:
         current_ids = {
@@ -250,12 +300,14 @@ class ActiveScreen(Screen):
     # ------------------------------------------------------------------
 
     def _focused_tunnel_id(self) -> str | None:
-        """Devuelve el id del TunnelRow que tiene el foco, o el primero."""
+        """Devuelve el id lógico del TunnelRow con foco (sin :rev)."""
         for tid, row in self._rows.items():
             if row.has_focus:
-                return tid
+                # devolver siempre el ID lógico para disconnect
+                return tid.replace(":rev", "") if tid.endswith(":rev") else tid
         if self._rows:
-            return next(iter(self._rows))
+            tid = next(iter(self._rows))
+            return tid.replace(":rev", "") if tid.endswith(":rev") else tid
         return None
 
     def action_disconnect_sel(self) -> None:

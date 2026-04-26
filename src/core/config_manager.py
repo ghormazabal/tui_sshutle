@@ -40,5 +40,20 @@ def get_tunnels() -> list[dict]:
     return load_config().get("tunnels", [])
 
 
+def get_squid_config() -> dict:
+    """Devuelve la configuración del contenedor Squid (sección 'squid' del yaml)."""
+    defaults = {
+        "name": "squid",
+        "image": "ubuntu/squid",
+        "port": 3128,
+        "dns": "",
+    }
+    saved = load_config().get("squid", {})
+    return {**defaults, **saved}
+
+
 def save_tunnels(tunnels: list[dict]) -> None:
-    save_config({"tunnels": tunnels})
+    """Guarda túneles preservando el resto del config (p.ej. sección squid)."""
+    config = load_config()
+    config["tunnels"] = tunnels
+    save_config(config)

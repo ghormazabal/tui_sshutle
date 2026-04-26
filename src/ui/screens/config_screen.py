@@ -5,7 +5,7 @@ from __future__ import annotations
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
-from textual.widgets import Header, Footer, Static, ListView, ListItem, Label
+from textual.widgets import Header, Footer, Static, ListView, ListItem, Label, Input
 
 from src.core.config_manager import get_tunnels, save_tunnels
 
@@ -31,6 +31,15 @@ class ConfigScreen(Screen):
         text-style: bold;
         padding: 1 0;
         width: 100%;
+    }
+
+    #config-search {
+        margin: 0 2 1 2;
+        border: solid #333355;
+    }
+
+    #config-search:focus {
+        border: solid #0055cc;
     }
 
     #config-list {
@@ -65,6 +74,7 @@ class ConfigScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static("── ⚙️  Configuración de Túneles ──", id="config-title")
+        yield Input(placeholder="Buscar por nombre, host o descripción...", id="config-search")
         yield ListView(id="config-list")
         yield Static(
             "[bold]A[/bold] Añadir  [bold]E[/bold] Editar  "
@@ -74,21 +84,62 @@ class ConfigScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
+        self._all_tunnels: list[dict] = []
+        self._tunnels: list[dict] = []
         self._reload_list()
 
+    def on_input_changed(self, event: Input.Changed) -> None:
+        q = event.value.strip().lower()
+        if q:
+            self._tunnels = [
+                t for t in self._all_tunnels
+                if q in t["name"].lower()
+                or q in t["remote"].lower()
+                or q in t.get("description", "").lower()
+            ]
+        else:
+            self._tunnels = list(self._all_tunnels)
+        self._rebuild_list()
+
     def _reload_list(self) -> None:
-        self._tunnels = get_tunnels()
+        self._all_tunnels = get_tunnels()
+        q = ""
+        try:
+            q = self.query_one("#config-search", Input).value.strip().lower()
+        except Exception:
+            pass
+        if q:
+            self._tunnels = [
+                t for t in self._all_tunnels
+                if q in t["name"].lower()
+                or q in t["remote"].lower()
+                or q in t.get("description", "").lower()
+            ]
+        else:
+            self._tunnels = list(self._all_tunnels)
+        self._rebuild_list()
+
+    def _rebuild_list(self) -> None:
         lv = self.query_one("#config-list", ListView)
-        # clear() funciona sin DuplicateIds porque los ListItem ya no tienen IDs
         lv.clear()
         for t in self._tunnels:
-            nets = ", ".join(t.get("networks", [])[:3])
-            if len(t.get("networks", [])) > 3:
-                nets += f" (+{len(t['networks']) - 3} más)"
+            t_type = t.get("type", "sshuttle")
+            if t_type == "both":
+                nets = ", ".join(t.get("networks", [])[:2])
+                if len(t.get("networks", [])) > 2:
+                    nets += f" (+{len(t['networks']) - 2} más)"
+                detail = f"{nets}  :{t.get('local_port', 3128)}→:{t.get('remote_port', 3128)}  [dim cyan][BOTH][/dim cyan]"
+            elif t_type == "reverse":
+                detail = f":{t.get('local_port', 3128)}→:{t.get('remote_port', 3128)}  [dim cyan][REV][/dim cyan]"
+            else:
+                nets = ", ".join(t.get("networks", [])[:2])
+                if len(t.get("networks", [])) > 2:
+                    nets += f" (+{len(t['networks']) - 2} más)"
+                detail = nets
             lv.append(
                 ListItem(
                     Label(f"[bold]{t['name']}[/bold]  [dim]-> {t['remote']}[/dim]", classes="cfg-name"),
-                    Label(f"{t.get('description', '')}  |  {nets}", classes="cfg-meta"),
+                    Label(f"{t.get('description', '')}  |  {detail}", classes="cfg-meta"),
                     classes="cfg-item",
                 )
             )

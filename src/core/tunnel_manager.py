@@ -88,16 +88,83 @@ class TunnelManager:
         t = threading.Thread(target=self._monitor, args=(tunnel_id,), daemon=True)
         t.start()
 
-    def disconnect(self, tunnel_id: str) -> None:
-        """Termina el proceso sshuttle del túnel dado."""
+    def connect_reverse(
+        self,
+        tunnel_id: str,
+        remote: str,
+        local_port: int = 3128,
+        remote_port: int = 3128,
+    ) -> None:
+        """Lanza un túnel SSH inverso: ssh -N -R remote_port:localhost:local_port remote."""
         with self._lock:
-            info = self._tunnels.get(tunnel_id)
-            if info and info.get("process"):
-                try:
-                    info["process"].terminate()
-                except Exception:
-                    pass
-                info["status"] = "disconnected"
+            info = self._tunnels.get(tunnel_id, {})
+            if info.get("status") in ("connecting", "connected"):
+                return
+
+        ssh_config = os.environ.get("SSH_CONFIG_FILE")
+        cmd = [
+            "ssh", "-N", "-T",
+            "-R", f"{remote_port}:localhost:{local_port}",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "ServerAliveInterval=30",
+            "-o", "ServerAliveCountMax=3",
+        ]
+        if ssh_config:
+            cmd += ["-F", ssh_config]
+        cmd.append(remote)
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+        except Exception as exc:
+            with self._lock:
+                self._tunnels[tunnel_id] = {
+                    "process": None,
+                    "status": "error",
+                    "output": [f"Error al lanzar ssh: {exc}"],
+                    "tunnel_type": "reverse",
+                }
+            return
+
+        with self._lock:
+            self._tunnels[tunnel_id] = {
+                "process": proc,
+                "status": "connecting",
+                "output": [f"$ {' '.join(cmd)}"],
+                "tunnel_type": "reverse",
+            }
+
+        t = threading.Thread(target=self._monitor_reverse, args=(tunnel_id,), daemon=True)
+        t.start()
+
+    def connect_both(
+        self,
+        tunnel_id: str,
+        remote: str,
+        networks: list[str],
+        local_port: int = 3128,
+        remote_port: int = 3128,
+    ) -> None:
+        """Lanza sshuttle + ssh -R en paralelo para el mismo túnel."""
+        self.connect(tunnel_id, remote, networks)
+        self.connect_reverse(tunnel_id + ":rev", remote, local_port, remote_port)
+
+    def disconnect(self, tunnel_id: str) -> None:
+        """Termina el proceso del túnel dado (y su reverse si existe)."""
+        with self._lock:
+            for key in (tunnel_id, tunnel_id + ":rev"):
+                info = self._tunnels.get(key)
+                if info and info.get("process"):
+                    try:
+                        info["process"].terminate()
+                    except Exception:
+                        pass
+                    info["status"] = "disconnected"
 
     def disconnect_all(self) -> None:
         """Termina todos los procesos sshuttle activos."""
@@ -119,11 +186,12 @@ class TunnelManager:
             return list(self._tunnels.get(tunnel_id, {}).get("output", []))
 
     def active_tunnels(self) -> dict[str, TunnelStatus]:
-        """Devuelve {tunnel_id: status} de todos los túneles con actividad."""
+        """Devuelve {tunnel_id: status} de los túneles lógicos (excluye sub-procesos :rev)."""
         with self._lock:
             return {
                 tid: info["status"]
                 for tid, info in self._tunnels.items()
+                if not tid.endswith(":rev")
             }
 
     # ------------------------------------------------------------------
@@ -153,6 +221,50 @@ class TunnelManager:
                         info["status"] = "connected"
                 elif info["status"] == "connecting":
                     # Solo marcar error en fallos fatales antes de conectar
+                    if any(m in line_lower for m in _FATAL_MARKERS):
+                        info["status"] = "error"
+
+        ret = proc.wait()
+        with self._lock:
+            if tunnel_id in self._tunnels:
+                info = self._tunnels[tunnel_id]
+                if info["status"] not in ("disconnected",):
+                    info["status"] = "error" if ret != 0 else "disconnected"
+
+    def _monitor_reverse(self, tunnel_id: str) -> None:
+        """Monitor para túneles SSH inversos.
+        ssh -N no produce salida en condiciones normales, así que
+        marcamos 'connected' si el proceso sigue vivo 3 s después de arrancar.
+        """
+        with self._lock:
+            proc = self._tunnels[tunnel_id]["process"]
+
+        # Hilo auxiliar: tras 3 s sin errores → connected
+        def _set_connected() -> None:
+            time.sleep(3)
+            with self._lock:
+                if tunnel_id in self._tunnels:
+                    info = self._tunnels[tunnel_id]
+                    if (info["status"] == "connecting"
+                            and info.get("process")
+                            and info["process"].poll() is None):
+                        info["status"] = "connected"
+
+        threading.Thread(target=_set_connected, daemon=True).start()
+
+        # Leer stderr/stdout para detectar errores fatales
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            line_lower = line.lower()
+            with self._lock:
+                if tunnel_id not in self._tunnels:
+                    break
+                info = self._tunnels[tunnel_id]
+                info["output"].append(line)
+                if len(info["output"]) > 200:
+                    info["output"] = info["output"][-200:]
+                if info["status"] == "connecting":
                     if any(m in line_lower for m in _FATAL_MARKERS):
                         info["status"] = "error"
 

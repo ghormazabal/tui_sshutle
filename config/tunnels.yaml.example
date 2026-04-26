@@ -1,6 +1,19 @@
+# ──────────────────────────────────────────────────────────────────────────────
+# Configuración global del contenedor Squid (usado por túneles de tipo reverse)
+# ──────────────────────────────────────────────────────────────────────────────
+squid:
+  name: squid               # nombre del contenedor Docker
+  image: ubuntu/squid       # imagen Docker a usar
+  port: 3128                # puerto expuesto en el host
+  dns: ""                   # servidor DNS para el contenedor (ej: 10.101.13.1)
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Túneles
+# ──────────────────────────────────────────────────────────────────────────────
 tunnels:
-  # Ejemplo básico: un salto directo a un servidor
+  # ── Tipo sshuttle (enruta subredes remotas al host local) ─────────────────
   - id: mi-servidor
+    type: sshuttle
     name: MI-SERVIDOR
     description: Servidor de producción
     remote: user@192.168.1.100        # alias de ~/.ssh/config o user@host
@@ -8,29 +21,25 @@ tunnels:
       - 10.10.0.0/24
       - 10.10.1.0/24
 
-  # Ejemplo con alias SSH (definido en ~/.ssh/config)
+  # Ejemplo con alias SSH (definido en config/ssh/config)
   - id: oficina
+    type: sshuttle
     name: OFICINA
     description: Red interna de la oficina
-    remote: bastion-oficina            # alias definido en ~/.ssh/config
+    remote: bastion-oficina
     networks:
       - 172.16.0.0/16
 
-  # Ejemplo con salto SSH intermediario (ProxyJump en ~/.ssh/config)
-  - id: datacenter
-    name: DATACENTER
-    description: Datacenter principal
-    remote: prov-dc1
-    networks:
-      - 10.50.0.0/24
-      - 10.50.1.0/24
-      - 10.50.2.0/24
-
-  # Ejemplo con hosts individuales (/32)
-  - id: db-prod
-    name: DB-PROD
-    description: Base de datos producción (host específico)
-    remote: bastion-prod
-    networks:
-      - 10.100.5.10/32
-      - 10.100.5.11/32
+  # ── Tipo reverse (proxy inverso: da internet al servidor remoto vía Squid) ──
+  #
+  #   Equivale a: ssh -N -R 3128:localhost:3128 servidor-remoto
+  #   El servidor remoto puede usar http_proxy=http://localhost:3128
+  #
+  - id: mi-servidor-proxy
+    type: reverse
+    name: MI-SRV-PRX
+    description: Internet para mi-servidor via Squid
+    remote: user@192.168.1.100
+    local_port: 3128          # puerto del Squid en este equipo
+    remote_port: 3128         # puerto que se abre en el servidor remoto
+    squid: true               # iniciar/verificar contenedor Squid automáticamente

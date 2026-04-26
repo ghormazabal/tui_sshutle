@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import threading
+
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import Header, Footer, Static, ListView, ListItem, Label, Input
 from textual.containers import Vertical
 
-from src.core.config_manager import get_tunnels
+from src.core.config_manager import get_tunnels, get_squid_config
+from src.core.docker_manager import DockerManager
 from src.core.tunnel_manager import TunnelManager, TunnelStatus
 
 # Colores Rich por estado
@@ -141,12 +144,17 @@ class ConnectScreen(Screen):
         col   = _STATUS_COLOR[status]
         icon  = _STATUS_ICON[status]
         label = _STATUS_LABEL[status]
-        nets  = len(t.get("networks", []))
+        t_type = t.get("type", "sshuttle")
+        if t_type == "reverse":
+            detail = f"[dim cyan][REV]  :{t.get('remote_port', 3128)}↩[/dim cyan]"
+        else:
+            nets = len(t.get("networks", []))
+            detail = f"[dim]{nets} red(s)[/dim]"
         return (
             f"[{col}]{icon} [{label}][/{col}]  "
             f"[bold white]{t['name']}[/bold white]  "
             f"[cyan]{t['remote']}[/cyan]  "
-            f"[dim]{nets} red(s)[/dim]"
+            f"{detail}"
         )
 
     def _build_list(self) -> None:
@@ -191,12 +199,42 @@ class ConnectScreen(Screen):
         self._toggle(self._filtered[idx])
 
     def _toggle(self, tunnel: dict) -> None:
-        tm = TunnelManager.get()
+        tm     = TunnelManager.get()
         status = tm.get_status(tunnel["id"])
+        t_type = tunnel.get("type", "sshuttle")
+
         if status in ("connecting", "connected"):
             tm.disconnect(tunnel["id"])
-        else:
+            return
+
+        needs_reverse  = t_type in ("reverse", "both")
+        needs_sshuttle = t_type in ("sshuttle", "both")
+
+        def _do_reverse() -> None:
+            """Lanza el reverse (con o sin Squid) desde un hilo."""
+            if tunnel.get("squid"):
+                squid_cfg = get_squid_config()
+                self.app.call_from_thread(self.notify, "Verificando Squid...", timeout=3)
+                ok, msg = DockerManager.ensure_squid(squid_cfg)
+                if not ok:
+                    self.app.call_from_thread(
+                        self.notify, f"Error Squid: {msg}", severity="error"
+                    )
+                    return
+                self.app.call_from_thread(self.notify, msg)
+            rev_id = tunnel["id"] + (":rev" if t_type == "both" else "")
+            tm.connect_reverse(
+                rev_id,
+                tunnel["remote"],
+                tunnel.get("local_port", 3128),
+                tunnel.get("remote_port", 3128),
+            )
+
+        if needs_sshuttle:
             tm.connect(tunnel["id"], tunnel["remote"], tunnel.get("networks", []))
+
+        if needs_reverse:
+            threading.Thread(target=_do_reverse, daemon=True).start()
 
     def _highlighted_tunnel(self) -> dict | None:
         lv = self.query_one("#tunnel-list", ListView)

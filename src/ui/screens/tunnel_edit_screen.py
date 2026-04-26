@@ -5,14 +5,17 @@ from __future__ import annotations
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
-from textual.widgets import Header, Footer, Static, Input, TextArea, Button, Label
+from textual.widgets import Header, Footer, Static, Input, TextArea, Button, Label, Switch
 from textual.containers import Vertical, Horizontal, ScrollableContainer
 
 from src.core.config_manager import slugify
 
 
 class TunnelEditScreen(Screen):
-    """Formulario de edición de túnel."""
+    """Formulario de edición de túnel.
+
+    Un túnel puede tener activado sshuttle, reverse, o ambos a la vez.
+    """
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancelar"),
@@ -53,9 +56,42 @@ class TunnelEditScreen(Screen):
     }
 
     TextArea {
-        height: 10;
+        height: 8;
         width: 100%;
         margin-bottom: 1;
+    }
+
+    .section-header {
+        layout: horizontal;
+        height: auto;
+        padding: 0 0 0 0;
+        margin-top: 1;
+        border-top: solid #333333;
+        padding-top: 1;
+    }
+
+    .section-title {
+        color: #88ccff;
+        text-style: bold;
+        margin-left: 1;
+        padding-top: 0;
+    }
+
+    .section-body {
+        height: auto;
+        padding-left: 2;
+    }
+
+    .squid-row {
+        height: auto;
+        margin-top: 1;
+        margin-bottom: 1;
+    }
+
+    .squid-label {
+        color: #aaaaaa;
+        margin-left: 1;
+        padding-top: 0;
     }
 
     #btn-row {
@@ -83,17 +119,27 @@ class TunnelEditScreen(Screen):
 
     def __init__(self, tunnel: dict | None) -> None:
         super().__init__()
-        self._tunnel = tunnel  # None → nuevo túnel
+        self._tunnel = tunnel
+        self._sw_sshuttle: Switch | None = None
+        self._sw_reverse: Switch | None = None
+        self._sshuttle_body: Vertical | None = None
+        self._reverse_body: Vertical | None = None
 
     def compose(self) -> ComposeResult:
-        t = self._tunnel or {}
-        title = "Editar túnel" if self._tunnel else "Nuevo túnel"
+        t      = self._tunnel or {}
+        t_type = t.get("type", "sshuttle")
+        title  = "Editar túnel" if self._tunnel else "Nuevo túnel"
+
+        sshuttle_on = t_type in ("sshuttle", "both")
+        reverse_on  = t_type in ("reverse",  "both")
+
         nets_text = "\n".join(t.get("networks", []))
 
         yield Header()
         yield Static(f"── ⚙️  {title} ──", id="edit-title")
         with ScrollableContainer():
             with Vertical(id="edit-form"):
+
                 yield Label("Nombre (corto, p.ej. CCS)", classes="field-label")
                 yield Input(value=t.get("name", ""), placeholder="Nombre", id="inp-name")
 
@@ -101,11 +147,38 @@ class TunnelEditScreen(Screen):
                 yield Input(value=t.get("description", ""), placeholder="Descripción opcional", id="inp-desc")
 
                 yield Label("Host remoto SSH (alias o user@host)", classes="field-label")
-                yield Input(value=t.get("remote", ""), placeholder="prov-ccs  o  user@host", id="inp-remote")
+                yield Input(value=t.get("remote", ""), placeholder="prov-server  o  user@host", id="inp-remote")
 
-                yield Label("Redes (una por línea, CIDR)", classes="field-label")
-                yield Static("Ejemplo: 10.229.78.0/24", id="networks-hint")
-                yield TextArea(text=nets_text, id="ta-networks")
+                # ── Sección sshuttle ─────────────────────────────────────
+                with Horizontal(classes="section-header"):
+                    self._sw_sshuttle = Switch(value=sshuttle_on, id="sw-sshuttle")
+                    yield self._sw_sshuttle
+                    yield Label("Enrutar subredes (sshuttle)", classes="section-title")
+
+                self._sshuttle_body = Vertical(id="sshuttle-body", classes="section-body")
+                with self._sshuttle_body:
+                    yield Label("Redes (una por línea, CIDR)", classes="field-label")
+                    yield Static("Ejemplo: 10.229.78.0/24", id="networks-hint")
+                    yield TextArea(text=nets_text, id="ta-networks")
+
+                # ── Sección reverse ──────────────────────────────────────
+                with Horizontal(classes="section-header"):
+                    self._sw_reverse = Switch(value=reverse_on, id="sw-reverse")
+                    yield self._sw_reverse
+                    yield Label("Túnel inverso (ssh -R / proxy)", classes="section-title")
+
+                self._reverse_body = Vertical(id="reverse-body", classes="section-body")
+                with self._reverse_body:
+                    yield Label("Puerto local  (en este equipo)", classes="field-label")
+                    yield Input(value=str(t.get("local_port", 3128)), id="inp-local-port")
+
+                    yield Label("Puerto remoto (en el servidor)", classes="field-label")
+                    yield Input(value=str(t.get("remote_port", 3128)), id="inp-remote-port")
+
+                    with Horizontal(classes="squid-row"):
+                        yield Switch(value=bool(t.get("squid", False)), id="sw-squid")
+                        yield Label("Iniciar contenedor Squid antes de conectar",
+                                    classes="squid-label")
 
                 with Horizontal(id="btn-row"):
                     yield Button("Guardar  [Ctrl+S]", variant="success", id="btn-save")
@@ -114,31 +187,71 @@ class TunnelEditScreen(Screen):
         yield Static("[bold]Ctrl+S[/bold] Guardar  [bold]Esc[/bold] Cancelar", id="edit-hint")
         yield Footer()
 
+    def on_mount(self) -> None:
+        self._sync_visibility()
+
+    def _sync_visibility(self) -> None:
+        if self._sshuttle_body is not None and self._sw_sshuttle is not None:
+            self._sshuttle_body.display = self._sw_sshuttle.value
+        if self._reverse_body is not None and self._sw_reverse is not None:
+            self._reverse_body.display = self._sw_reverse.value
+
+    def on_switch_changed(self, event: Switch.Changed) -> None:
+        if event.switch.id in ("sw-sshuttle", "sw-reverse"):
+            self._sync_visibility()
+
+    # ------------------------------------------------------------------
+
     def _build_result(self) -> dict | None:
-        name = self.query_one("#inp-name", Input).value.strip()
-        desc = self.query_one("#inp-desc", Input).value.strip()
+        name   = self.query_one("#inp-name",   Input).value.strip()
+        desc   = self.query_one("#inp-desc",   Input).value.strip()
         remote = self.query_one("#inp-remote", Input).value.strip()
-        nets_raw = self.query_one("#ta-networks", TextArea).text.strip()
+
+        sshuttle_on = self._sw_sshuttle.value if self._sw_sshuttle else False
+        reverse_on  = self._sw_reverse.value  if self._sw_reverse  else False
 
         if not name or not remote:
             self.notify("Nombre y host remoto son obligatorios.", severity="error")
             return None
 
-        networks = [ln.strip() for ln in nets_raw.splitlines() if ln.strip()]
-        if not networks:
-            self.notify("Debes añadir al menos una red CIDR.", severity="error")
+        if not sshuttle_on and not reverse_on:
+            self.notify("Activa al menos un tipo de túnel.", severity="error")
             return None
 
-        # Preservar el id original si es edición, generar uno nuevo si es alta
         tunnel_id = self._tunnel["id"] if self._tunnel else slugify(name)
 
-        return {
-            "id": tunnel_id,
-            "name": name,
+        result: dict = {
+            "id":          tunnel_id,
+            "name":        name,
             "description": desc,
-            "remote": remote,
-            "networks": networks,
+            "remote":      remote,
         }
+
+        if sshuttle_on and reverse_on:
+            result["type"] = "both"
+        elif sshuttle_on:
+            result["type"] = "sshuttle"
+        else:
+            result["type"] = "reverse"
+
+        if sshuttle_on:
+            nets_raw = self.query_one("#ta-networks", TextArea).text.strip()
+            networks = [ln.strip() for ln in nets_raw.splitlines() if ln.strip()]
+            if not networks:
+                self.notify("Agrega al menos una red CIDR para sshuttle.", severity="error")
+                return None
+            result["networks"] = networks
+
+        if reverse_on:
+            try:
+                result["local_port"]  = int(self.query_one("#inp-local-port",  Input).value.strip())
+                result["remote_port"] = int(self.query_one("#inp-remote-port", Input).value.strip())
+            except ValueError:
+                self.notify("Los puertos deben ser números enteros.", severity="error")
+                return None
+            result["squid"] = self.query_one("#sw-squid", Switch).value
+
+        return result
 
     def action_save(self) -> None:
         result = self._build_result()
