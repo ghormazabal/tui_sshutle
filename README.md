@@ -186,6 +186,37 @@ sshuttle delega la encriptación y el I/O de red a un subproceso `ssh`. Para med
 
 Para túneles `both`, cada proceso (sshuttle y `ssh -R`) tiene su propia deque de historial y su propio sparkline independiente.
 
+## Verificación de alcanzabilidad antes de conectar
+
+Antes de lanzar sshuttle o ssh -R, la TUI ejecuta un **ansible ping** contra el host remoto para validar que es alcanzable. Esto evita que un túnel quede en estado "conectando" cuando la VPN o la red no están disponibles.
+
+### Estados del ciclo de conexión
+
+| Estado | Badge | Descripción |
+|--------|-------|-------------|
+| `verificando...` | `⋮ verificando...` cian | Probe ansible en curso |
+| `⚡ LENTO` | fondo amarillo | Probe exitoso pero > 10 s — conecta igual con aviso |
+| `✗ INACCESIBLE` | fondo rojo | Probe fallido — no se intenta conexión |
+| `conectando...` | amarillo | Probe OK — sshuttle/ssh arrancando |
+| `conectado` | verde | Túnel activo |
+| `error` | rojo | Proceso caído |
+
+### Flujo
+
+```
+Enter  →  [verificando]  →  ansible ping  →  ¿resultado?
+                                               ├─ OK < 10 s  →  [conectando]  →  [conectado]
+                                               ├─ OK ≥ 10 s  →  [⚡ LENTO]  →  [conectando]  →  [conectado]
+                                               └─ Fallo       →  [✗ INACCESIBLE]  (Enter reintenta)
+```
+
+**Notificaciones toast automáticas** al detectar transiciones:
+- `INACCESIBLE` → alerta roja con sugerencia de verificar VPN/red
+- `LENTO` → warning con la latencia medida
+- Caída estando conectado → "conexión perdida"
+
+Requiere `ansible-core` instalado en el contenedor (incluido en `requirements.txt`).
+
 ## Detección de caídas de túnel
 
 Cuando la VPN o la conexión de red cae, SSH puede quedar colgado indefinidamente sin emitir output ni terminar, impidiendo detectar el estado real del túnel.
@@ -222,6 +253,7 @@ textual>=0.59.0
 PyYAML>=6.0.1
 sshuttle>=1.1.0
 docker>=7.0.0
+ansible-core>=2.15
 ```
 
 Todas se instalan dentro del contenedor. No se instala nada en el host.

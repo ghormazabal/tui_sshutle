@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
@@ -12,7 +13,10 @@ from typing import Literal
 # Muestras de historial de tráfico por túnel (segundos)
 _TRAFFIC_HISTORY = 60
 
-TunnelStatus = Literal["disconnected", "connecting", "connected", "error"]
+TunnelStatus = Literal["disconnected", "connecting", "connected", "error", "probing", "unreachable", "slow"]
+
+# Umbral en segundos para considerar una respuesta lenta
+SLOW_THRESHOLD_S = 10.0
 
 # Palabras clave que indican conexión establecida en la salida de sshuttle
 _CONNECTED_MARKERS = ("connected to server", "c : connected", "ready", "listening")
@@ -58,13 +62,89 @@ class TunnelManager:
     # API pública
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _probe_ansible(remote: str) -> tuple[bool, float, str]:
+        """Ejecuta 'ansible -m ping' contra el host remoto.
+        Retorna (reachable, latency_seconds, motivo_error).
+        """
+        ssh_config = os.environ.get("SSH_CONFIG_FILE")
+        ssh_args = "-o ConnectTimeout=10 -o BatchMode=yes"
+        if ssh_config:
+            ssh_args += f" -F {ssh_config}"
+
+        extra = json.dumps({
+            "ansible_ssh_common_args": ssh_args,
+            "ansible_python_interpreter": "auto_silent",
+        })
+        cmd = [
+            "ansible", "-i", f"{remote},", remote,
+            "-m", "ping",
+            "-e", extra,
+        ]
+        t0 = time.monotonic()
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=30
+            )
+            latency = time.monotonic() - t0
+            if result.returncode == 0:
+                return True, latency, ""
+            stderr = (result.stderr or result.stdout or "").strip()
+            return False, latency, stderr[:200] if stderr else f"ansible ping retornó {result.returncode}"
+        except FileNotFoundError:
+            return False, time.monotonic() - t0, "ansible no encontrado en el PATH"
+        except subprocess.TimeoutExpired:
+            return False, 30.0, "timeout esperando respuesta de ansible ping"
+        except Exception as exc:
+            return False, time.monotonic() - t0, str(exc)
+
     def connect(self, tunnel_id: str, remote: str, networks: list[str]) -> None:
-        """Lanza sshuttle para el túnel dado. No hace nada si ya está activo."""
+        """Verifica alcanzabilidad con ansible ping y luego lanza sshuttle."""
         with self._lock:
             info = self._tunnels.get(tunnel_id, {})
-            if info.get("status") in ("connecting", "connected"):
+            if info.get("status") in ("connecting", "connected", "probing"):
                 return
 
+        with self._lock:
+            self._tunnels[tunnel_id] = {
+                "process": None,
+                "status": "probing",
+                "output": [f"[probe] Verificando alcanzabilidad de {remote}..."],
+            }
+
+        def _probe_then_connect() -> None:
+            ok, latency, reason = self._probe_ansible(remote)
+            with self._lock:
+                if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "probing":
+                    return  # cancelado por el usuario
+                if not ok:
+                    self._tunnels[tunnel_id]["status"] = "unreachable"
+                    self._tunnels[tunnel_id]["output"].append(
+                        f"[probe] {remote} inaccesible: {reason}"
+                    )
+                    return
+                if latency > SLOW_THRESHOLD_S:
+                    self._tunnels[tunnel_id]["status"] = "slow"
+                    self._tunnels[tunnel_id]["latency"] = latency
+                    self._tunnels[tunnel_id]["output"].append(
+                        f"[probe] {remote} respuesta lenta ({latency:.1f}s) — conectando de todas formas"
+                    )
+                else:
+                    self._tunnels[tunnel_id]["output"].append(
+                        f"[probe] {remote} OK ({latency:.1f}s) — iniciando sshuttle"
+                    )
+            # Para slow: mostrar aviso brevemente antes de conectar
+            if ok and latency > SLOW_THRESHOLD_S:
+                time.sleep(1.5)
+                with self._lock:
+                    if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "slow":
+                        return  # cancelado durante el aviso
+            self._launch_sshuttle(tunnel_id, remote, networks)
+
+        threading.Thread(target=_probe_then_connect, daemon=True).start()
+
+    def _launch_sshuttle(self, tunnel_id: str, remote: str, networks: list[str]) -> None:
+        """Lanza el proceso sshuttle real (ya sin probe)."""
         ssh_config = os.environ.get("SSH_CONFIG_FILE")
         cmd = ["sshuttle", "-r", remote] + networks
         # ServerAlive: SSH detecta la caída de la conexión en ~30 s y termina,
@@ -85,19 +165,21 @@ class TunnelManager:
             )
         except Exception as exc:
             with self._lock:
-                self._tunnels[tunnel_id] = {
-                    "process": None,
-                    "status": "error",
-                    "output": [f"Error al lanzar sshuttle: {exc}"],
-                }
+                if tunnel_id in self._tunnels:
+                    self._tunnels[tunnel_id]["process"] = None
+                    self._tunnels[tunnel_id]["status"] = "error"
+                    self._tunnels[tunnel_id]["output"].append(f"Error al lanzar sshuttle: {exc}")
             return
 
         with self._lock:
-            self._tunnels[tunnel_id] = {
-                "process": proc,
-                "status": "connecting",
-                "output": [f"$ {' '.join(cmd)}"],
-            }
+            if tunnel_id in self._tunnels:
+                self._tunnels[tunnel_id]["process"] = proc
+                self._tunnels[tunnel_id]["status"] = "connecting"
+                self._tunnels[tunnel_id]["output"].append(f"$ {' '.join(cmd)}")
+            else:
+                # Fue desconectado mientras esperábamos
+                proc.terminate()
+                return
 
         t = threading.Thread(target=self._monitor, args=(tunnel_id,), daemon=True)
         t.start()
@@ -109,12 +191,58 @@ class TunnelManager:
         local_port: int = 3128,
         remote_port: int = 3128,
     ) -> None:
-        """Lanza un túnel SSH inverso: ssh -N -R remote_port:localhost:local_port remote."""
+        """Verifica alcanzabilidad y lanza un túnel SSH inverso."""
         with self._lock:
             info = self._tunnels.get(tunnel_id, {})
-            if info.get("status") in ("connecting", "connected"):
+            if info.get("status") in ("connecting", "connected", "probing"):
                 return
 
+        with self._lock:
+            self._tunnels[tunnel_id] = {
+                "process": None,
+                "status": "probing",
+                "output": [f"[probe] Verificando alcanzabilidad de {remote}..."],
+                "tunnel_type": "reverse",
+            }
+
+        def _probe_then_reverse() -> None:
+            ok, latency, reason = self._probe_ansible(remote)
+            with self._lock:
+                if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "probing":
+                    return
+                if not ok:
+                    self._tunnels[tunnel_id]["status"] = "unreachable"
+                    self._tunnels[tunnel_id]["output"].append(
+                        f"[probe] {remote} inaccesible: {reason}"
+                    )
+                    return
+                if latency > SLOW_THRESHOLD_S:
+                    self._tunnels[tunnel_id]["status"] = "slow"
+                    self._tunnels[tunnel_id]["latency"] = latency
+                    self._tunnels[tunnel_id]["output"].append(
+                        f"[probe] {remote} respuesta lenta ({latency:.1f}s) — conectando de todas formas"
+                    )
+                else:
+                    self._tunnels[tunnel_id]["output"].append(
+                        f"[probe] {remote} OK ({latency:.1f}s) — iniciando ssh -R"
+                    )
+            if ok and latency > SLOW_THRESHOLD_S:
+                time.sleep(1.5)
+                with self._lock:
+                    if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "slow":
+                        return
+            self._launch_reverse_ssh(tunnel_id, remote, local_port, remote_port)
+
+        threading.Thread(target=_probe_then_reverse, daemon=True).start()
+
+    def _launch_reverse_ssh(
+        self,
+        tunnel_id: str,
+        remote: str,
+        local_port: int = 3128,
+        remote_port: int = 3128,
+    ) -> None:
+        """Lanza el proceso ssh -R real (ya sin probe)."""
         ssh_config = os.environ.get("SSH_CONFIG_FILE")
         cmd = [
             "ssh", "-N", "-T",
@@ -137,21 +265,20 @@ class TunnelManager:
             )
         except Exception as exc:
             with self._lock:
-                self._tunnels[tunnel_id] = {
-                    "process": None,
-                    "status": "error",
-                    "output": [f"Error al lanzar ssh: {exc}"],
-                    "tunnel_type": "reverse",
-                }
+                if tunnel_id in self._tunnels:
+                    self._tunnels[tunnel_id]["process"] = None
+                    self._tunnels[tunnel_id]["status"] = "error"
+                    self._tunnels[tunnel_id]["output"].append(f"Error al lanzar ssh: {exc}")
             return
 
         with self._lock:
-            self._tunnels[tunnel_id] = {
-                "process": proc,
-                "status": "connecting",
-                "output": [f"$ {' '.join(cmd)}"],
-                "tunnel_type": "reverse",
-            }
+            if tunnel_id in self._tunnels:
+                self._tunnels[tunnel_id]["process"] = proc
+                self._tunnels[tunnel_id]["status"] = "connecting"
+                self._tunnels[tunnel_id]["output"].append(f"$ {' '.join(cmd)}")
+            else:
+                proc.terminate()
+                return
 
         t = threading.Thread(target=self._monitor_reverse, args=(tunnel_id,), daemon=True)
         t.start()
@@ -169,16 +296,20 @@ class TunnelManager:
         self.connect_reverse(tunnel_id + ":rev", remote, local_port, remote_port)
 
     def disconnect(self, tunnel_id: str) -> None:
-        """Termina el proceso del túnel dado (y su reverse si existe)."""
+        """Termina el proceso del túnel dado (y su reverse si existe).
+        También cancela un probe/slow en curso.
+        """
         with self._lock:
             for key in (tunnel_id, tunnel_id + ":rev"):
                 info = self._tunnels.get(key)
-                if info and info.get("process"):
+                if info is None:
+                    continue
+                if info.get("process"):
                     try:
                         info["process"].terminate()
                     except Exception:
                         pass
-                    info["status"] = "disconnected"
+                info["status"] = "disconnected"
 
     def disconnect_all(self) -> None:
         """Termina todos los procesos sshuttle activos."""
@@ -194,6 +325,11 @@ class TunnelManager:
     def get_status(self, tunnel_id: str) -> TunnelStatus:
         with self._lock:
             return self._tunnels.get(tunnel_id, {}).get("status", "disconnected")
+
+    def get_latency(self, tunnel_id: str) -> float | None:
+        """Retorna la latencia del último probe en segundos, o None si no hay."""
+        with self._lock:
+            return self._tunnels.get(tunnel_id, {}).get("latency")
 
     def get_output(self, tunnel_id: str) -> list[str]:
         with self._lock:

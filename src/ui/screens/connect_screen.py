@@ -18,21 +18,30 @@ from src.core.tunnel_manager import TunnelManager, TunnelStatus
 _STATUS_COLOR: dict[TunnelStatus, str] = {
     "connected":    "bold green",
     "connecting":   "bold yellow",
+    "probing":      "bold cyan",
+    "slow":         "bold black on yellow",
     "error":        "bold red",
+    "unreachable":  "bold white on red",
     "disconnected": "dim white",
 }
 
 _STATUS_ICON: dict[TunnelStatus, str] = {
     "connected":    "[+]",
     "connecting":   "[~]",
+    "probing":      "[?]",
+    "slow":         "[!]",
     "error":        "[!]",
+    "unreachable":  "[x]",
     "disconnected": "[ ]",
 }
 
 _STATUS_LABEL: dict[TunnelStatus, str] = {
     "connected":    "conectado",
     "connecting":   "conectando...",
+    "probing":      "verificando...",
+    "slow":         "LENTO",
     "error":        "error",
+    "unreachable":  "INACCESIBLE",
     "disconnected": "desconectado",
 }
 
@@ -116,6 +125,7 @@ class ConnectScreen(Screen):
     def on_mount(self) -> None:
         self._all_tunnels = get_tunnels()
         self._filtered: list[dict] = list(self._all_tunnels)
+        self._last_status: dict[str, TunnelStatus] = {}
         self._build_list()
         self.set_interval(1, self._refresh_statuses)
 
@@ -140,7 +150,7 @@ class ConnectScreen(Screen):
     # Construcción de lista
     # ------------------------------------------------------------------
 
-    def _row_text(self, t: dict, status: TunnelStatus) -> str:
+    def _row_text(self, t: dict, status: TunnelStatus, latency: float | None = None) -> str:
         col   = _STATUS_COLOR[status]
         icon  = _STATUS_ICON[status]
         label = _STATUS_LABEL[status]
@@ -150,8 +160,26 @@ class ConnectScreen(Screen):
         else:
             nets = len(t.get("networks", []))
             detail = f"[dim]{nets} red(s)[/dim]"
+
+        # Badges con fondo coloreado para estados críticos
+        if status == "unreachable":
+            badge = f"[bold white on red] ✗ INACCESIBLE [/bold white on red]"
+        elif status == "slow":
+            lat_str = f" {latency:.1f}s" if latency else ""
+            badge = f"[bold black on yellow] ⚡ LENTO{lat_str} [/bold black on yellow]"
+        elif status == "probing":
+            badge = f"[bold cyan] ∷ verificando... [/bold cyan]"
+        elif status == "connecting":
+            badge = f"[bold yellow] ~ conectando... [/bold yellow]"
+        elif status == "connected":
+            badge = f"[bold green] + conectado [/bold green]"
+        elif status == "error":
+            badge = f"[bold red] ! error [/bold red]"
+        else:
+            badge = f"[dim][ ] desconectado[/dim]"
+
         return (
-            f"[{col}]{icon} [{label}][/{col}]  "
+            f"{badge}  "
             f"[bold white]{t['name']}[/bold white]  "
             f"[cyan]{t['remote']}[/cyan]  "
             f"{detail}"
@@ -163,16 +191,17 @@ class ConnectScreen(Screen):
         tm = TunnelManager.get()
         for t in self._filtered:
             status: TunnelStatus = tm.get_status(t["id"])
+            latency = tm.get_latency(t["id"])
             lv.append(
                 ListItem(
-                    Label(self._row_text(t, status), classes="tunnel-row"),
+                    Label(self._row_text(t, status, latency), classes="tunnel-row"),
                     Label(t.get("description", ""), classes="tunnel-desc"),
                     classes="tunnel-item",
                 )
             )
 
     def _refresh_statuses(self) -> None:
-        """Actualiza los labels de estado iterando por índice."""
+        """Actualiza los labels de estado e informa transiciones notables."""
         tm = TunnelManager.get()
         lv = self.query_one("#tunnel-list", ListView)
         items = list(lv.query(ListItem))
@@ -180,9 +209,32 @@ class ConnectScreen(Screen):
             if i >= len(items):
                 break
             status: TunnelStatus = tm.get_status(t["id"])
+            latency = tm.get_latency(t["id"])
+            # Notificaciones al detectar transición de estado
+            prev = self._last_status.get(t["id"])
+            if status != prev:
+                if status == "unreachable":
+                    self.notify(
+                        f"{t['name']}: inaccesible — verifica la VPN o red",
+                        severity="error",
+                        timeout=8,
+                    )
+                elif status == "slow" and latency:
+                    self.notify(
+                        f"{t['name']}: respuesta lenta ({latency:.1f}s) — conectando de todas formas",
+                        severity="warning",
+                        timeout=6,
+                    )
+                elif status == "error" and prev in ("connected", "connecting"):
+                    self.notify(
+                        f"{t['name']}: conexión perdida",
+                        severity="error",
+                        timeout=6,
+                    )
+                self._last_status[t["id"]] = status
             try:
                 lbl = items[i].query_one(".tunnel-row", Label)
-                lbl.update(self._row_text(t, status))
+                lbl.update(self._row_text(t, status, latency))
             except Exception:
                 pass
 
@@ -203,7 +255,7 @@ class ConnectScreen(Screen):
         status = tm.get_status(tunnel["id"])
         t_type = tunnel.get("type", "sshuttle")
 
-        if status in ("connecting", "connected"):
+        if status in ("connecting", "connected", "probing", "slow"):
             tm.disconnect(tunnel["id"])
             return
 

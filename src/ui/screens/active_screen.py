@@ -24,7 +24,10 @@ def _fmt_rate(bps: int) -> str:
 _STATUS_TAG: dict[TunnelStatus, str] = {
     "connected":    "[bold green] conectado [/bold green]",
     "connecting":   "[bold yellow] conectando [/bold yellow]",
+    "probing":      "[bold cyan] verificando [/bold cyan]",
+    "slow":         "[bold black on yellow] ⚡ LENTO [/bold black on yellow]",
     "error":        "[bold red] error [/bold red]",
+    "unreachable":  "[bold white on red] ✗ INACCESIBLE [/bold white on red]",
     "disconnected": "[dim] desconectado [/dim]",
 }
 
