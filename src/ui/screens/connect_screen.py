@@ -259,6 +259,20 @@ class ConnectScreen(Screen):
             tm.disconnect(tunnel["id"])
             return
 
+        # Verificar dependencia: el túnel padre debe estar conectado
+        depends_on = tunnel.get("depends_on")
+        if depends_on and tm.get_status(depends_on) != "connected":
+            dep_name = next(
+                (t["name"] for t in self._all_tunnels if t["id"] == depends_on),
+                depends_on,
+            )
+            self.notify(
+                f"Requiere que '[bold]{dep_name}[/bold]' esté conectado primero",
+                severity="warning",
+                timeout=6,
+            )
+            return
+
         needs_reverse  = t_type in ("reverse", "both")
         needs_sshuttle = t_type in ("sshuttle", "both")
 
@@ -283,7 +297,10 @@ class ConnectScreen(Screen):
             )
 
         if needs_sshuttle:
-            tm.connect(tunnel["id"], tunnel["remote"], tunnel.get("networks", []))
+            tm.connect(
+                tunnel["id"], tunnel["remote"], tunnel.get("networks", []),
+                skip_probe=bool(tunnel.get("depends_on")),
+            )
 
         if needs_reverse:
             threading.Thread(target=_do_reverse, daemon=True).start()
@@ -302,8 +319,12 @@ class ConnectScreen(Screen):
     def action_connect_all(self) -> None:
         tm = TunnelManager.get()
         for t in self._filtered:
-            if tm.get_status(t["id"]) not in ("connecting", "connected"):
-                tm.connect(t["id"], t["remote"], t.get("networks", []))
+            if tm.get_status(t["id"]) in ("connecting", "connected"):
+                continue
+            depends_on = t.get("depends_on")
+            if depends_on and tm.get_status(depends_on) != "connected":
+                continue  # el padre no está listo; se salta
+            tm.connect(t["id"], t["remote"], t.get("networks", []))
 
     def action_disconnect_all(self) -> None:
         TunnelManager.get().disconnect_all()

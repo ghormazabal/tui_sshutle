@@ -98,12 +98,26 @@ class TunnelManager:
         except Exception as exc:
             return False, time.monotonic() - t0, str(exc)
 
-    def connect(self, tunnel_id: str, remote: str, networks: list[str]) -> None:
-        """Verifica alcanzabilidad con ansible ping y luego lanza sshuttle."""
+    def connect(self, tunnel_id: str, remote: str, networks: list[str], skip_probe: bool = False) -> None:
+        """Verifica alcanzabilidad con ansible ping y luego lanza sshuttle.
+
+        Si skip_probe=True omite la sonda ansible y lanza directamente
+        (útil cuando la ruta está garantizada por un túnel padre).
+        """
         with self._lock:
             info = self._tunnels.get(tunnel_id, {})
             if info.get("status") in ("connecting", "connected", "probing"):
                 return
+
+        if skip_probe:
+            with self._lock:
+                self._tunnels[tunnel_id] = {
+                    "process": None,
+                    "status": "connecting",
+                    "output": [f"[skip-probe] Ruta garantizada por túnel padre — iniciando sshuttle"],
+                }
+            self._launch_sshuttle(tunnel_id, remote, networks)
+            return
 
         with self._lock:
             self._tunnels[tunnel_id] = {
