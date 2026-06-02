@@ -24,7 +24,12 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+ARG BUILD_DATE
 COPY . .
+RUN if [ -z "$BUILD_DATE" ]; then BUILD_DATE="$(date -u +'%Y-%m-%d %H:%M UTC')"; fi && \
+    printf '%s\n\nVERSION = "1.0.0"\nBUILD_DATE = "%s"\n' \
+        '"""Metadatos de compilación (generados al construir la imagen Docker)."""' \
+        "$BUILD_DATE" > /app/src/build_info.py
 
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

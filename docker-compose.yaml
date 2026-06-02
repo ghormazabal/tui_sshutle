@@ -1,6 +1,9 @@
 services:
   tui_sshutle:
-    build: .
+    build:
+      context: .
+      args:
+        BUILD_DATE: ${BUILD_DATE:-}
     image: tui_sshutle:latest
     container_name: tui_sshutle
     stdin_open: true
