@@ -140,14 +140,14 @@ class TunnelEditScreen(Screen):
         with ScrollableContainer():
             with Vertical(id="edit-form"):
 
-                yield Label("Nombre (corto, p.ej. CCS)", classes="field-label")
+                yield Label("Nombre (corto, p.ej. Oficina)", classes="field-label")
                 yield Input(value=t.get("name", ""), placeholder="Nombre", id="inp-name")
 
                 yield Label("Descripción", classes="field-label")
                 yield Input(value=t.get("description", ""), placeholder="Descripción opcional", id="inp-desc")
 
                 yield Label("Host remoto SSH (alias o user@host)", classes="field-label")
-                yield Input(value=t.get("remote", ""), placeholder="prov-server  o  user@host", id="inp-remote")
+                yield Input(value=t.get("remote", ""), placeholder="bastion  o  user@host", id="inp-remote")
 
                 # ── Sección sshuttle ─────────────────────────────────────
                 with Horizontal(classes="section-header"):
@@ -158,7 +158,7 @@ class TunnelEditScreen(Screen):
                 self._sshuttle_body = Vertical(id="sshuttle-body", classes="section-body")
                 with self._sshuttle_body:
                     yield Label("Redes (una por línea, CIDR)", classes="field-label")
-                    yield Static("Ejemplo: 10.229.78.0/24", id="networks-hint")
+                    yield Static("Ejemplo: 10.10.0.0/24", id="networks-hint")
                     yield TextArea(text=nets_text, id="ta-networks")
 
                 # ── Sección reverse ──────────────────────────────────────

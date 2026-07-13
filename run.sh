@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# run.sh — Launcher de TuiSshuttle
+# run.sh — Launcher de la TUI interactiva (Textual).
+#
+# Para uso diario sin terminal, usa el daemon + extensión GNOME:
+#   ./daemon.sh start && ./install-gnome-extension.sh
+#
+# No combinar con el contenedor tui_sshutle_daemon activo.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

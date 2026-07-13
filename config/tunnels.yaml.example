@@ -5,7 +5,7 @@ squid:
   name: squid               # nombre del contenedor Docker
   image: ubuntu/squid       # imagen Docker a usar
   port: 3128                # puerto expuesto en el host
-  dns: ""                   # servidor DNS para el contenedor (ej: 10.101.13.1)
+  dns: ""                   # servidor DNS opcional (ej: 8.8.8.8)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Túneles

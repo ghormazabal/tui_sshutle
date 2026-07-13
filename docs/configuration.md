@@ -1,0 +1,84 @@
+# Configuración
+
+## Archivos
+
+| Ruta | En git | Descripción |
+|------|--------|-------------|
+| `config/tunnels.yaml` | **No** | Definición real de túneles (gitignore) |
+| `config/tunnels.yaml.example` | Sí | Plantilla genérica |
+| `config/ssh/` | **No** | Claves y SSH config reales |
+| `config/ssh.example/` | Sí | Ejemplo sin secretos |
+
+Preparación:
+
+```bash
+./copy-ssh-config.sh
+cp config/tunnels.yaml.example config/tunnels.yaml
+# editar tunnels.yaml con tus hosts (no lo subas a git)
+```
+
+## Esquema de `tunnels.yaml`
+
+```yaml
+squid:
+  name: squid
+  image: ubuntu/squid
+  port: 3128
+  dns: ""                    # opcional
+
+tunnels:
+  - id: mi-servidor          # id estable (API / depends_on)
+    type: sshuttle           # sshuttle | reverse | both
+    name: MI-SERVIDOR
+    description: ...
+    remote: bastion          # Host de SSH config o user@host
+    networks:                # obligatorio en sshuttle/both
+      - 10.10.0.0/24
+    local_port: 3128         # reverse/both
+    remote_port: 3128
+    squid: true              # ensure Squid antes del reverse
+    depends_on: otro-id      # opcional: padre debe estar connected
+```
+
+### Tipos
+
+| `type` | Procesos | Notas |
+|--------|----------|-------|
+| `sshuttle` | `sshuttle -r remote nets…` | VPN transparente |
+| `reverse` | `ssh -N -R rport:localhost:lport` | Proxy inverso |
+| `both` | ambos | Reverse runtime: `id:rev` |
+
+### `depends_on`
+
+Si está definido, el padre debe estar `connected`. El probe ansible del hijo
+se omite (`skip_probe`) porque la ruta ya la aporta el padre.
+
+## Variables de entorno (contenedor)
+
+| Variable | Default | Uso |
+|----------|---------|-----|
+| `TUI_SSHUTLE_MODE` | según argv/TTY | `tui` o `daemon` |
+| `TUI_SSHUTLE_API_HOST` | `127.0.0.1` | Bind de la API |
+| `TUI_SSHUTLE_API_PORT` | `18765` | Puerto de la API |
+| `TUI_SSHUTLE_API_TOKEN` | _(vacío)_ | Si no vacío, exige `X-Tui-Sshuttle-Token` |
+| `SSH_CONFIG_FILE` | puesto por `entrypoint.sh` | Config SSH en `/tmp` |
+| `TERM` | `xterm-256color` | Relevante en TUI |
+
+Exportarlas en el host antes de `./daemon.sh start` si hace falta; compose las
+reenvía al servicio `tui_sshutle_daemon`.
+
+## Preferencias de la extensión GNOME
+
+Esquema `org.gnome.shell.extensions.tui-sshutle`:
+
+| Clave | Default | Descripción |
+|-------|---------|-------------|
+| `api-base-url` | `http://127.0.0.1:18765` | Debe coincidir con host/port del daemon |
+| `api-token` | `''` | Mismo valor que `TUI_SSHUTLE_API_TOKEN` |
+| `project-path` | `''` | Ruta absoluta al clone (carpeta con `daemon.sh`) |
+| `refresh-seconds` | `3` | Polling del panel / badge |
+| `panel-width` | `520` | Ancho del popup |
+
+Tras instalar la extensión, abre Preferencias y define **Ruta del proyecto**
+(por ejemplo `$HOME/proyectos/tui_sshutle`). Sin eso, Start/Stop no pueden
+ejecutar `daemon.sh`.

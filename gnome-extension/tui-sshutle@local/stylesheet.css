@@ -1,0 +1,253 @@
+/* Estilos del panel TUI Sshuttle — alineados visualmente con k8s-monitor / gitlab. */
+
+.tss-shell {
+  spacing: 8px;
+  padding: 6px 2px 4px 2px;
+}
+
+.tss-header {
+  spacing: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.tss-header-top {
+  spacing: 10px;
+}
+
+.tss-header-titles {
+  spacing: 2px;
+}
+
+.tss-title {
+  font-weight: bold;
+  font-size: 15px;
+  color: #ffffff;
+}
+
+.tss-subtitle {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.tss-api-line {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.tss-actions {
+  spacing: 6px;
+  padding-top: 2px;
+}
+
+.tss-primary-btn {
+  padding: 5px 10px;
+  border-radius: 16px;
+  background-color: rgba(46, 160, 67, 0.28);
+}
+
+.tss-primary-btn:hover {
+  background-color: rgba(46, 160, 67, 0.42);
+}
+
+.tss-danger-btn {
+  padding: 5px 10px;
+  border-radius: 16px;
+  background-color: rgba(224, 27, 36, 0.22);
+}
+
+.tss-danger-btn:hover {
+  background-color: rgba(224, 27, 36, 0.36);
+}
+
+.tss-icon-btn {
+  padding: 4px;
+  border-radius: 12px;
+}
+
+.tss-section {
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 0.6px;
+  color: rgba(255, 255, 255, 0.45);
+  padding: 4px 0 2px 0;
+}
+
+.tss-panel {
+  spacing: 6px;
+}
+
+.tss-search {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+  margin: 2px 0 4px 0;
+}
+
+.tss-pager {
+  spacing: 8px;
+  padding: 4px 0;
+}
+
+.tss-pager-btn {
+  padding: 4px 10px;
+  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+}
+
+.tss-pager-btn:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.tss-pager-label {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.tss-filters {
+  spacing: 4px;
+}
+
+.tss-filter {
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.tss-filter.active {
+  background-color: rgba(46, 160, 67, 0.28);
+}
+
+.tss-entity-list {
+  spacing: 4px;
+  padding: 2px 0;
+}
+
+.tss-entity {
+  spacing: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.tss-entity-top {
+  spacing: 8px;
+}
+
+.tss-entity-name {
+  font-weight: bold;
+  font-size: 12px;
+  color: #ffffff;
+}
+
+.tss-entity-detail {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.tss-traffic-row {
+  spacing: 8px;
+  padding-top: 2px;
+}
+
+.tss-spark {
+  font-family: monospace;
+  font-size: 11px;
+  color: #62a0ea;
+}
+
+.tss-spark-lg {
+  font-family: monospace;
+  font-size: 13px;
+  color: #62a0ea;
+  padding: 2px 0;
+}
+
+.tss-spark-rev {
+  color: #ff7800;
+}
+
+.tss-bps {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.tss-badge {
+  padding: 3px 8px;
+  border-radius: 12px;
+  font-size: 10px;
+  font-weight: bold;
+}
+
+.tss-badge-ok {
+  background-color: rgba(46, 160, 67, 0.35);
+  color: #8ff0a4;
+}
+
+.tss-badge-warn {
+  background-color: rgba(229, 165, 10, 0.35);
+  color: #f8e45c;
+}
+
+.tss-badge-bad {
+  background-color: rgba(224, 27, 36, 0.35);
+  color: #ff9a9a;
+}
+
+.tss-badge-muted {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.tss-status {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.45);
+  padding-top: 2px;
+}
+
+.tss-empty {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.45);
+  padding: 8px 4px;
+}
+
+.tss-row-actions {
+  spacing: 6px;
+}
+
+.tss-log-btn {
+  padding: 3px 8px;
+  border-radius: 12px;
+  font-size: 10px;
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.tss-log-btn:hover {
+  background-color: rgba(98, 160, 234, 0.35);
+}
+
+.tss-log {
+  spacing: 1px;
+  padding: 6px;
+  border-radius: 6px;
+  background-color: rgba(0, 0, 0, 0.35);
+  max-height: 140px;
+}
+
+.tss-log-line {
+  font-family: monospace;
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.tss-panel-dot {
+  padding-left: 2px;
+}
+
+.tss-traffic-panel {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 6px;
+}

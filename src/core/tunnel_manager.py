@@ -1,4 +1,13 @@
-"""TunnelManager – Gestiona procesos sshuttle en segundo plano."""
+"""TunnelManager – Gestiona procesos sshuttle / ssh -R en segundo plano.
+
+Responsabilidades:
+- Lanzar y monitorear procesos (Popen + hilos por túnel)
+- Probe de alcanzabilidad con ansible ping antes de conectar
+- Watchdog de liveness y muestreo de tráfico vía /proc/PID/io
+- Mantener status/output/historial consultables por TUI y API
+
+No conoce Squid ni depends_on: eso vive en ``TunnelService``.
+"""
 
 from __future__ import annotations
 
@@ -552,3 +561,28 @@ class TunnelManager:
         """Devuelve el último bytes/s medido."""
         history = self.get_traffic_history(tunnel_id)
         return history[-1] if history else 0
+
+    def has_runtime(self, tunnel_id: str) -> bool:
+        """True si existe entrada de runtime para este id (aunque esté disconnected)."""
+        with self._lock:
+            return tunnel_id in self._tunnels
+
+    def mark_error(self, tunnel_id: str, message: str, tunnel_type: str | None = None) -> None:
+        """Registra un error sin proceso asociado (p.ej. fallo al preparar Squid).
+
+        Usado por TunnelService / API cuando un pre-requisito falla antes de
+        lanzar sshuttle o ssh -R. Así el panel GNOME y la TUI ven status=error
+        y el mensaje aparece en el log del túnel.
+        """
+        with self._lock:
+            info = self._tunnels.get(tunnel_id, {
+                "process": None,
+                "status": "error",
+                "output": [],
+            })
+            info["process"] = None
+            info["status"] = "error"
+            info.setdefault("output", []).append(message)
+            if tunnel_type:
+                info["tunnel_type"] = tunnel_type
+            self._tunnels[tunnel_id] = info

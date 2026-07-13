@@ -1,8 +1,5 @@
-# Configuración SSH específica para un host/sitio
-# Copia este archivo a config/ssh/config.d/ con el nombre que quieras
-
-Host prov-mi-sitio
-    HostName 203.0.113.5          # IP pública del servidor de provisioning
+Host sitio-remoto
+    HostName 203.0.113.5
     User ubuntu
     IdentityFile ~/.ssh/id_ed25519
     ServerAliveInterval 60

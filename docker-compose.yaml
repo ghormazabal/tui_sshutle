@@ -1,4 +1,20 @@
+# docker-compose.yaml — TuiSshuttle
+#
+# Dos formas de uso (no conviene levantar ambas a la vez: comparten
+# network_mode:host y ambas podrían gestionar los mismos procesos sshuttle):
+#
+#   TUI interactiva (por defecto):
+#     ./run.sh
+#     docker compose run --rm tui_sshutle
+#
+#   Daemon + API para extensión GNOME:
+#     ./daemon.sh start
+#     docker compose --profile daemon up -d tui_sshutle_daemon
+
 services:
+  # ------------------------------------------------------------------
+  # TUI interactiva (efímera: docker compose run)
+  # ------------------------------------------------------------------
   tui_sshutle:
     build:
       context: .
@@ -18,3 +34,33 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - TERM=xterm-256color
+      - TUI_SSHUTLE_MODE=tui
+
+  # ------------------------------------------------------------------
+  # Daemon headless + API HTTP (127.0.0.1:18765) para GNOME Shell
+  # ------------------------------------------------------------------
+  tui_sshutle_daemon:
+    profiles: ["daemon"]
+    build:
+      context: .
+      args:
+        BUILD_DATE: ${BUILD_DATE:-}
+    image: tui_sshutle:latest
+    container_name: tui_sshutle_daemon
+    # Sin TTY: el proceso corre en segundo plano y expone la API.
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    volumes:
+      - ./config:/app/config
+      - ./config/ssh:/root/.ssh:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - TUI_SSHUTLE_MODE=daemon
+      # Bind loopback del host (network_mode: host → visible para la extensión).
+      - TUI_SSHUTLE_API_HOST=${TUI_SSHUTLE_API_HOST:-127.0.0.1}
+      - TUI_SSHUTLE_API_PORT=${TUI_SSHUTLE_API_PORT:-18765}
+      # Opcional: token compartido con la extensión (prefs / schema).
+      - TUI_SSHUTLE_API_TOKEN=${TUI_SSHUTLE_API_TOKEN:-}
+    # entrypoint.sh ya hace exec python -m src.main "$@"; pasamos el modo.
+    command: ["daemon"]

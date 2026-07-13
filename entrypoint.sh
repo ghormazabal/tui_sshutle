@@ -1,4 +1,15 @@
 #!/bin/bash
+# entrypoint.sh — Preparación SSH + arranque de la app (TUI o daemon).
+#
+# El volumen config/ssh se monta en /root/.ssh:ro. SSH exige que los archivos
+# de claves/config pertenezcan al usuario que corre ssh y no sean world-readable.
+# Por eso copiamos todo a /tmp/ssh_copy (escribible), arreglamos Include/known_hosts
+# y exportamos SSH_CONFIG_FILE para sshuttle/ssh/ansible.
+#
+# Tras la preparación: exec python -m src.main "$@"
+#   sin args / tui  → interfaz Textual (requiere TTY)
+#   daemon          → API HTTP headless (extensión GNOME)
+#
 # Copia ~/.ssh con permisos correctos y resuelve symlinks de config.d/
 # El mount :ro preserva el uid del host; SSH rechaza archivos si no es el owner.
 if [ -d /root/.ssh ]; then

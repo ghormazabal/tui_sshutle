@@ -1,18 +1,20 @@
-"""ConnectScreen – Lista de túneles para conectar/desconectar."""
+"""ConnectScreen – Lista de túneles para conectar/desconectar.
+
+La lógica de negocio (dependencias, Squid, tipos sshuttle/reverse/both)
+vive en ``TunnelService`` para compartirla con el daemon HTTP / extensión
+GNOME. Esta pantalla solo orquesta UI: lista, badges, notificaciones.
+"""
 
 from __future__ import annotations
-
-import threading
 
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import Header, Footer, Static, ListView, ListItem, Label, Input
-from textual.containers import Vertical
 
-from src.core.config_manager import get_tunnels, get_squid_config
-from src.core.docker_manager import DockerManager
+from src.core.config_manager import get_tunnels
 from src.core.tunnel_manager import TunnelManager, TunnelStatus
+from src.core.tunnel_service import TunnelService
 
 # Colores Rich por estado
 _STATUS_COLOR: dict[TunnelStatus, str] = {
@@ -251,59 +253,12 @@ class ConnectScreen(Screen):
         self._toggle(self._filtered[idx])
 
     def _toggle(self, tunnel: dict) -> None:
-        tm     = TunnelManager.get()
-        status = tm.get_status(tunnel["id"])
-        t_type = tunnel.get("type", "sshuttle")
-
-        if status in ("connecting", "connected", "probing", "slow"):
-            tm.disconnect(tunnel["id"])
-            return
-
-        # Verificar dependencia: el túnel padre debe estar conectado
-        depends_on = tunnel.get("depends_on")
-        if depends_on and tm.get_status(depends_on) != "connected":
-            dep_name = next(
-                (t["name"] for t in self._all_tunnels if t["id"] == depends_on),
-                depends_on,
-            )
-            self.notify(
-                f"Requiere que '[bold]{dep_name}[/bold]' esté conectado primero",
-                severity="warning",
-                timeout=6,
-            )
-            return
-
-        needs_reverse  = t_type in ("reverse", "both")
-        needs_sshuttle = t_type in ("sshuttle", "both")
-
-        def _do_reverse() -> None:
-            """Lanza el reverse (con o sin Squid) desde un hilo."""
-            if tunnel.get("squid"):
-                squid_cfg = get_squid_config()
-                self.app.call_from_thread(self.notify, "Verificando Squid...", timeout=3)
-                ok, msg = DockerManager.ensure_squid(squid_cfg)
-                if not ok:
-                    self.app.call_from_thread(
-                        self.notify, f"Error Squid: {msg}", severity="error"
-                    )
-                    return
-                self.app.call_from_thread(self.notify, msg)
-            rev_id = tunnel["id"] + (":rev" if t_type == "both" else "")
-            tm.connect_reverse(
-                rev_id,
-                tunnel["remote"],
-                tunnel.get("local_port", 3128),
-                tunnel.get("remote_port", 3128),
-            )
-
-        if needs_sshuttle:
-            tm.connect(
-                tunnel["id"], tunnel["remote"], tunnel.get("networks", []),
-                skip_probe=bool(tunnel.get("depends_on")),
-            )
-
-        if needs_reverse:
-            threading.Thread(target=_do_reverse, daemon=True).start()
+        """Alterna conexión vía TunnelService (misma ruta que la API/GNOME)."""
+        ok, msg = TunnelService.toggle(tunnel["id"])
+        if not ok:
+            # dependencias, ya conectado, id desconocido, etc.
+            severity = "warning" if "Requiere" in msg else "error"
+            self.notify(msg, severity=severity, timeout=6)
 
     def _highlighted_tunnel(self) -> dict | None:
         lv = self.query_one("#tunnel-list", ListView)
@@ -317,17 +272,17 @@ class ConnectScreen(Screen):
     # ------------------------------------------------------------------
 
     def action_connect_all(self) -> None:
-        tm = TunnelManager.get()
+        # Solo intenta los filtrados visibles; TunnelService respeta depends_on.
+        started = 0
         for t in self._filtered:
-            if tm.get_status(t["id"]) in ("connecting", "connected"):
-                continue
-            depends_on = t.get("depends_on")
-            if depends_on and tm.get_status(depends_on) != "connected":
-                continue  # el padre no está listo; se salta
-            tm.connect(t["id"], t["remote"], t.get("networks", []))
+            ok, _msg = TunnelService.connect(t["id"])
+            if ok:
+                started += 1
+        if started:
+            self.notify(f"Iniciando {started} túnel(es)…", timeout=3)
 
     def action_disconnect_all(self) -> None:
-        TunnelManager.get().disconnect_all()
+        TunnelService.disconnect_all()
 
     def action_view_log(self) -> None:
         tunnel = self._highlighted_tunnel()

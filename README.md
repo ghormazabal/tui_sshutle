@@ -1,10 +1,14 @@
 # TUI Sshuttle
 
-Terminal UI para gestionar conexiones [sshuttle](https://github.com/sshuttle/sshuttle) y túneles SSH inversos desde el host hacia servidores remotos, ejecutándose en un contenedor Docker ligero.
+Gestiona conexiones [sshuttle](https://github.com/sshuttle/sshuttle) y túneles SSH inversos desde un contenedor Docker privilegiado. Puedes usarlo como **TUI** en terminal o como **daemon + extensión GNOME** (botón en la barra, panel con estado, botones y sparklines), sin abrir una shell cada vez.
+
+Documentación detallada: [`docs/`](docs/README.md).
 
 ## Características
 
 - **Interfaz TUI** basada en [Textual](https://textual.textualize.io/)
+- **Daemon + API HTTP local** (`127.0.0.1:18765`) para control en segundo plano
+- **Extensión GNOME Shell** (`tui-sshutle@local`) — panel tipo monitor con connect/disconnect y tráfico
 - **Conexiones múltiples simultáneas** — conecta/desconecta túneles de forma independiente
 - **Tres tipos de túnel** por entrada:
   - `sshuttle` — enruta subredes remotas al host local via VPN transparente
@@ -29,31 +33,28 @@ Terminal UI para gestionar conexiones [sshuttle](https://github.com/sshuttle/ssh
 
 ```
 tui_sshutle/
-├── config/
-│   ├── tunnels.yaml          # Definición de túneles (editable, en .gitignore)
-│   ├── tunnels.yaml.example  # Plantilla con ejemplos de los tres tipos
-│   └── ssh.example/          # Ejemplo de config SSH (sin claves reales)
+├── config/                     # tunnels.yaml + ssh/ (gitignored secrets)
+├── docs/                       # Documentación completa del proyecto
+├── gnome-extension/
+│   └── tui-sshutle@local/      # Extensión GNOME Shell 46+
 ├── src/
-│   ├── main.py               # Entry point
+│   ├── main.py                 # Entry: modo tui | daemon
+│   ├── api/server.py           # API HTTP del daemon
 │   ├── core/
-│   │   ├── config_manager.py # Carga/guarda tunnels.yaml
-│   │   ├── tunnel_manager.py # Gestión de procesos sshuttle/ssh + tráfico
-│   │   └── docker_manager.py # Ciclo de vida del contenedor Squid
-│   └── ui/
-│       └── screens/
-│           ├── splash_screen.py
-│           ├── main_menu_screen.py
-│           ├── connect_screen.py     # Lista de túneles + conectar/desconectar
-│           ├── active_screen.py      # Conexiones activas + sparklines de tráfico
-│           ├── config_screen.py      # CRUD de túneles con búsqueda
-│           ├── tunnel_edit_screen.py # Formulario add/edit (sshuttle / reverse / both)
-│           └── log_screen.py         # Salida del proceso
+│   │   ├── config_manager.py
+│   │   ├── tunnel_manager.py   # Procesos sshuttle/ssh + tráfico
+│   │   ├── tunnel_service.py   # Orquestación compartida TUI + API
+│   │   └── docker_manager.py   # Squid vía Docker socket
+│   └── ui/screens/             # Pantallas Textual
 ├── Dockerfile
-├── docker-compose.yaml
-├── entrypoint.sh             # Copia config/ssh/, resuelve symlinks, known_hosts
-├── copy-ssh-config.sh        # Copia ~/.ssh → config/ssh/ con symlinks resueltos
-├── requirements.txt
-└── run.sh                    # Build + run en una sola línea
+├── docker-compose.yaml         # Servicios tui + daemon (profile)
+├── entrypoint.sh
+├── copy-ssh-config.sh
+├── run.sh                      # TUI interactiva
+├── daemon.sh                   # Daemon en background
+├── install-gnome-extension.sh  # Primera instalación de la extensión
+├── reinstall.sh                # Reinstalar tras modificar (extensión y/o daemon)
+└── requirements.txt
 ```
 
 ## Primera ejecución
@@ -74,13 +75,25 @@ Puedes revisar `config/ssh.example/` como referencia del formato esperado.
 cp config/tunnels.yaml.example config/tunnels.yaml
 ```
 
-**3. Lanza la TUI**:
+**3. Elige cómo usarlo**
+
+### Opción A — TUI en terminal
 
 ```bash
 ./run.sh
 ```
 
-Esto construye la imagen (si no existe o hay cambios) y lanza la TUI.
+### Opción B — Daemon + extensión GNOME (recomendado en escritorio)
+
+```bash
+./daemon.sh start
+./install-gnome-extension.sh
+# gnome-extensions enable tui-sshutle@local   # si hace falta
+```
+
+Detalle: [docs/daemon.md](docs/daemon.md) y [docs/gnome-extension.md](docs/gnome-extension.md).
+
+> No ejecutes TUI y daemon a la vez sobre los mismos túneles.
 
 ## Configurar túneles
 
@@ -257,6 +270,14 @@ ansible-core>=2.15
 ```
 
 Todas se instalan dentro del contenedor. No se instala nada en el host.
+
+## Repo público: qué no subir
+
+`config/tunnels.yaml` y `config/ssh/` están en `.gitignore` (hosts reales y claves).
+Plantillas seguras: `config/tunnels.yaml.example` y `config/ssh.example/`.
+Detalle: [docs/security.md](docs/security.md).
+
+Documentación completa: [docs/](docs/README.md).
 
 ## Licencia
 

@@ -3,7 +3,23 @@ __pycache__/
 *.pyc
 *.pyo
 .DS_Store
+
+# Configuración y secretos del operador (nunca publicar)
 config/tunnels.yaml
 config/tunnels.yaml.bak
 config/ssh/
 !config/ssh/.gitkeep
+
+# Credenciales / entorno local
+.env
+.env.*
+*.pem
+*.key
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+
+# Artefactos locales
+*.log
+.cache/

@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# daemon.sh — Gestiona el contenedor daemon (API HTTP) de TuiSshuttle.
+#
+# Uso:
+#   ./daemon.sh start|stop|restart|status|logs|build
+#
+# El daemon expone http://127.0.0.1:18765 para la extensión GNOME.
+# No levantar a la vez la TUI interactiva (./run.sh) sobre los mismos túneles.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+SERVICE="tui_sshutle_daemon"
+API_URL="http://${TUI_SSHUTLE_API_HOST:-127.0.0.1}:${TUI_SSHUTLE_API_PORT:-18765}"
+
+if ! command -v docker &>/dev/null; then
+    echo "Error: Docker no está instalado." >&2
+    exit 1
+fi
+
+usage() {
+    cat <<EOF
+Uso: $0 <comando>
+
+Comandos:
+  start     Construye (si hace falta) y levanta el daemon en background
+  stop      Detiene y elimina el contenedor daemon
+  restart   stop + start
+  status    Estado del contenedor + ping a la API
+  logs      Sigue los logs del daemon (Ctrl+C para salir)
+  build     Solo reconstruye la imagen
+
+Variables opcionales:
+  TUI_SSHUTLE_API_HOST   (default 127.0.0.1)
+  TUI_SSHUTLE_API_PORT   (default 18765)
+  TUI_SSHUTLE_API_TOKEN  (default vacío)
+EOF
+}
+
+cmd_start() {
+    # Evita conflicto con la TUI efímera si sigue corriendo.
+    if docker ps --format '{{.Names}}' | grep -qx 'tui_sshutle'; then
+        echo "Aviso: el contenedor interactivo 'tui_sshutle' está en ejecución."
+        echo "        Páralo antes de usar el daemon (Ctrl+C en la TUI o docker stop)."
+        exit 1
+    fi
+    docker compose --profile daemon build --quiet
+    docker compose --profile daemon up -d "$SERVICE"
+    echo "Daemon iniciado. API: ${API_URL}/api/health"
+    echo "Logs: ./daemon.sh logs"
+}
+
+cmd_stop() {
+    docker compose --profile daemon stop "$SERVICE" 2>/dev/null || true
+    docker compose --profile daemon rm -f "$SERVICE" 2>/dev/null || true
+    echo "Daemon detenido."
+}
+
+cmd_status() {
+    docker compose --profile daemon ps "$SERVICE" || true
+    echo "---"
+    if curl -fsS "${API_URL}/api/health" 2>/dev/null; then
+        echo
+    else
+        echo "API no responde en ${API_URL}/api/health"
+    fi
+}
+
+cmd_logs() {
+    docker compose --profile daemon logs -f "$SERVICE"
+}
+
+cmd_build() {
+    docker compose --profile daemon build
+}
+
+case "${1:-}" in
+    start)   cmd_start ;;
+    stop)    cmd_stop ;;
+    restart) cmd_stop; cmd_start ;;
+    status)  cmd_status ;;
+    logs)    cmd_logs ;;
+    build)   cmd_build ;;
+    -h|--help|help|"") usage; [[ -n "${1:-}" ]] || exit 1 ;;
+    *) echo "Comando desconocido: $1" >&2; usage; exit 1 ;;
+esac

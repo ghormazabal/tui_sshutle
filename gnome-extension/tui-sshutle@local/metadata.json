@@ -1,0 +1,13 @@
+{
+  "uuid": "tui-sshutle@local",
+  "name": "TUI Sshuttle",
+  "description": "Controla túneles sshuttle/reverse del daemon TuiSshuttle desde la barra de GNOME: conectar, desconectar, tráfico y estado.",
+  "shell-version": [
+    "46",
+    "47",
+    "48"
+  ],
+  "url": "",
+  "version": 1,
+  "settings-schema": "org.gnome.shell.extensions.tui-sshutle"
+}

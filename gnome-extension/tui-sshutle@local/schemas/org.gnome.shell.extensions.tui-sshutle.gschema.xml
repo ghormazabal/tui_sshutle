@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Esquema GSettings de la extensión tui-sshutle@local.
+  Tras instalar/reinstalar hay que compilar el esquema (./reinstall.sh).
+-->
+<schemalist>
+  <schema id="org.gnome.shell.extensions.tui-sshutle" path="/org/gnome/shell/extensions/tui-sshutle/">
+    <key name="api-base-url" type="s">
+      <default>'http://127.0.0.1:18765'</default>
+      <summary>URL base de la API del daemon</summary>
+      <description>Debe coincidir con TUI_SSHUTLE_API_HOST/PORT del contenedor daemon.</description>
+    </key>
+    <key name="api-token" type="s">
+      <default>''</default>
+      <summary>Token opcional (header X-Tui-Sshuttle-Token)</summary>
+    </key>
+    <key name="project-path" type="s">
+      <default>''</default>
+      <summary>Ruta absoluta del repo (donde está daemon.sh)</summary>
+      <description>Obligatoria para Start/Stop del daemon. Ejemplo: /home/USUARIO/proyectos/tui_sshutle</description>
+    </key>
+    <key name="refresh-seconds" type="i">
+      <default>3</default>
+      <summary>Intervalo de refresco automático del panel (segundos)</summary>
+    </key>
+    <key name="panel-width" type="i">
+      <default>520</default>
+      <summary>Ancho del panel emergente en píxeles</summary>
+    </key>
+  </schema>
+</schemalist>
