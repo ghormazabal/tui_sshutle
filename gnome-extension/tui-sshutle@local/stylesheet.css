@@ -5,6 +5,64 @@
   padding: 6px 2px 4px 2px;
 }
 
+.tss-shell-row {
+  spacing: 10px;
+}
+
+.tss-main-col {
+  spacing: 8px;
+}
+
+.tss-edit-panel {
+  spacing: 6px;
+  padding: 4px 8px 4px 2px;
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.tss-edit-header {
+  spacing: 8px;
+}
+
+.tss-edit-form {
+  spacing: 6px;
+}
+
+.tss-edit-field {
+  spacing: 2px;
+}
+
+.tss-edit-label {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.tss-edit-entry {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+}
+
+.tss-edit-ports {
+  spacing: 8px;
+}
+
+.tss-net-wrap {
+  spacing: 4px;
+}
+
+.tss-net-list {
+  spacing: 4px;
+}
+
+.tss-net-row {
+  spacing: 4px;
+}
+
+.tss-net-entry {
+  x-expand: true;
+}
+
 .tss-header {
   spacing: 8px;
   padding-bottom: 6px;

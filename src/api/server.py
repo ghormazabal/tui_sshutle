@@ -110,7 +110,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         # CORS: útil para depurar con curl/fetch desde el host.
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Tui-Sshuttle-Token")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS")
         if extra_headers:
             for key, value in extra_headers.items():
                 self.send_header(key, value)
@@ -214,6 +214,30 @@ class ApiHandler(BaseHTTPRequestHandler):
             return
 
         self._send(404, {"ok": False, "error": f"ruta no encontrada: {path}"})
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._update_tunnel()
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        self._update_tunnel()
+
+    def _update_tunnel(self) -> None:
+        """PUT/PATCH /api/tunnels/{id} — actualiza definición en tunnels.yaml."""
+        if not self._check_auth():
+            self._unauthorized()
+            return
+        path = self._path_only()
+        match = _RE_TUNNEL.match(path)
+        if not match:
+            self._send(404, {"ok": False, "error": f"ruta no encontrada: {path}"})
+            return
+        tunnel_id = unquote(match.group(1))
+        body = self._read_json()
+        ok, msg, tunnel = TunnelService.update_definition(tunnel_id, body)
+        if not ok:
+            self._send(400, {"ok": False, "error": msg, "id": tunnel_id})
+            return
+        self._send(200, {"ok": True, "message": msg, "tunnel": tunnel})
 
     # ------------------------------------------------------------------
     # Handlers de lectura

@@ -160,6 +160,7 @@ export function createTunnelsPanel(client) {
         root,
         onToggle: null,
         onSelect: null,
+        onEdit: null,
         _lastTunnels: [],
 
         /** Filtra + pagina el snapshot actual y redibuja la lista. */
@@ -256,7 +257,13 @@ function buildRow(tunnel, panelApi) {
         y_align: Clutter.ActorAlign.CENTER,
     });
 
-    // Botón explícito Log (evita button-press en la fila, que chocaba con el menú).
+    // Botón Edit → panel de atributos; Log → detalle/tráfico.
+    const editBtn = new St.Button({
+        style_class: 'tss-log-btn',
+        child: new St.Label({ text: 'Edit' }),
+    });
+    editBtn.connect('clicked', () => panelApi.onEdit?.(tunnel));
+
     const logBtn = new St.Button({
         style_class: 'tss-log-btn',
         child: new St.Label({ text: 'Log' }),
@@ -269,6 +276,7 @@ function buildRow(tunnel, panelApi) {
     });
     badge.connect('clicked', () => panelApi.onToggle?.(tunnel.id));
 
+    actions.add_child(editBtn);
     actions.add_child(logBtn);
     actions.add_child(badge);
     top.add_child(left);

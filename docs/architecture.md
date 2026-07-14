@@ -38,10 +38,10 @@ en la imagen `tui_sshutle:latest`.
 | UI terminal | `src/ui/` | Textual (solo modo tui) |
 | UI escritorio | `gnome-extension/` | GNOME Shell 46+ |
 | API | `src/api/server.py` | REST JSON en loopback |
-| Orquestación | `src/core/tunnel_service.py` | Connect/disconnect con deps + Squid |
+| Orquestación | `src/core/tunnel_service.py` | Connect/disconnect + **update YAML** + deps + Squid |
 | Procesos | `src/core/tunnel_manager.py` | Popen, ansible probe, `/proc` I/O |
 | Squid | `src/core/docker_manager.py` | Docker SDK |
-| Config | `src/core/config_manager.py` | Lectura/escritura YAML |
+| Config | `src/core/config_manager.py` | YAML load/save + **restaurar UID/GID del host** |
 
 `TunnelService` es la fachada compartida: la TUI y la API no duplican la
 lógica de negocio.

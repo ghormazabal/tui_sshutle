@@ -44,6 +44,9 @@ export TUI_SSHUTLE_API_TOKEN='un-secreto-largo'
 
 Y el mismo valor en Preferencias de la extensión GNOME → Token.
 
+La edición de túneles desde la extensión (`PUT /api/tunnels/{id}`) escribe
+`config/tunnels.yaml` (gitignored). No subas ese archivo al remoto.
+
 ## Privilegio del contenedor
 
 El contenedor corre con `privileged: true` y `network_mode: host` porque

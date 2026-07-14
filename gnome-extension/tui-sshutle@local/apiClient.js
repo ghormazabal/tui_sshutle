@@ -77,10 +77,11 @@ export class ApiClient {
 
     /**
      * Request JSON genérico.
-     * @param {'GET'|'POST'} method
+     * @param {'GET'|'POST'|'PUT'|'PATCH'} method
      * @param {string} path  p.ej. '/api/tunnels'
+     * @param {object|null} body
      */
-    async request(method, path) {
+    async request(method, path, body = null) {
         const url = `${this.baseUrl()}${path}`;
         const message = Soup.Message.new(method, url);
         if (!message)
@@ -91,11 +92,12 @@ export class ApiClient {
         if (token)
             message.request_headers.append('X-Tui-Sshuttle-Token', token);
 
-        if (method === 'POST') {
+        if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+            const payload = JSON.stringify(body ?? {});
             message.request_headers.append('Content-Type', 'application/json');
             message.set_request_body_from_bytes(
                 'application/json',
-                new GLib.Bytes(new TextEncoder().encode('{}')),
+                new GLib.Bytes(new TextEncoder().encode(payload)),
             );
         }
 
@@ -156,5 +158,10 @@ export class ApiClient {
 
     getLog(id) {
         return this.request('GET', `/api/tunnels/${encodeURIComponent(id)}/log`);
+    }
+
+    /** Actualiza definición YAML del túnel (PUT). */
+    updateTunnel(id, patch) {
+        return this.request('PUT', `/api/tunnels/${encodeURIComponent(id)}`, patch);
     }
 }

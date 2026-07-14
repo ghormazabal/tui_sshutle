@@ -33,6 +33,29 @@ Implementación: stdlib `http.server.ThreadingHTTPServer`
 | POST | `/api/tunnels/{id}/toggle` | Connect ↔ disconnect |
 | POST | `/api/tunnels/connect-all` | Intenta todos |
 | POST | `/api/tunnels/disconnect-all` | Termina todos |
+| PUT / PATCH | `/api/tunnels/{id}` | Actualiza definición en `tunnels.yaml` |
+
+### Body de PUT/PATCH
+
+Campos opcionales (solo los enviados se mezclan con la definición actual):
+
+```json
+{
+  "name": "OFICINA",
+  "description": "…",
+  "remote": "bastion",
+  "type": "sshuttle",
+  "networks": ["10.10.0.0/24"],
+  "local_port": 3128,
+  "remote_port": 3128,
+  "squid": true,
+  "depends_on": null
+}
+```
+
+El `id` no se puede cambiar. `depends_on: null` (o `""`) elimina la dependencia.
+El archivo se reescribe con backup `.bak` y se intenta restaurar el UID/GID
+del directorio `config/` para que el host pueda seguir editándolo.
 
 `{id}` es el id lógico del YAML (sin `:rev`). En type=`both`, el reverse
 runtime es `{id}:rev` (campos `reverse_status` / `reverse_traffic_*`).

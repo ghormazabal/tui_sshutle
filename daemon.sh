@@ -41,14 +41,26 @@ EOF
 cmd_start() {
     # Evita conflicto con la TUI efímera si sigue corriendo.
     if docker ps --format '{{.Names}}' | grep -qx 'tui_sshutle'; then
-        echo "Aviso: el contenedor interactivo 'tui_sshutle' está en ejecución."
-        echo "        Páralo antes de usar el daemon (Ctrl+C en la TUI o docker stop)."
+        echo "Aviso: el contenedor interactivo 'tui_sshutle' está en ejecución." >&2
+        echo "        Páralo antes de usar el daemon (Ctrl+C en la TUI o docker stop)." >&2
         exit 1
     fi
+    # PATH explícito por si nos invoca GNOME Shell con entorno mínimo.
+    export PATH="/usr/local/bin:/usr/bin:/bin:${PATH:-}"
     docker compose --profile daemon build --quiet
     docker compose --profile daemon up -d "$SERVICE"
-    echo "Daemon iniciado. API: ${API_URL}/api/health"
-    echo "Logs: ./daemon.sh logs"
+    # Esperar a que la API escuche (la extensión también hace polling).
+    for i in $(seq 1 30); do
+        if curl -fsS "${API_URL}/api/health" >/dev/null 2>&1; then
+            echo "Daemon iniciado. API: ${API_URL}/api/health"
+            echo "Logs: ./daemon.sh logs"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "Contenedor arrancado pero la API aún no responde en ${API_URL}/api/health" >&2
+    echo "Revisa: ./daemon.sh logs" >&2
+    exit 1
 }
 
 cmd_stop() {

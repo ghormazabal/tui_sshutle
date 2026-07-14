@@ -8,7 +8,9 @@ Documentación detallada: [`docs/`](docs/README.md).
 
 - **Interfaz TUI** basada en [Textual](https://textual.textualize.io/)
 - **Daemon + API HTTP local** (`127.0.0.1:18765`) para control en segundo plano
-- **Extensión GNOME Shell** (`tui-sshutle@local`) — panel tipo monitor con connect/disconnect y tráfico
+- **Extensión GNOME Shell** (`tui-sshutle@local`) — panel con Start/Stop,
+  lista paginada, Edit lateral y logs
+- **Edición de túneles desde el panel** — `PUT` a la API escribe `tunnels.yaml`
 - **Conexiones múltiples simultáneas** — conecta/desconecta túneles de forma independiente
 - **Tres tipos de túnel** por entrada:
   - `sshuttle` — enruta subredes remotas al host local via VPN transparente

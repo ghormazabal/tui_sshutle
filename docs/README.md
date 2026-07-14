@@ -36,5 +36,8 @@ gestionarían procesos e iptables por separado.
 2. Editar `config/tunnels.yaml` con tus hosts (archivo gitignored)
 3. `./daemon.sh start`
 4. `./install-gnome-extension.sh` (o `./reinstall.sh` tras cambios)
-5. Preferencias de la extensión: fijar **Ruta del proyecto** al clone local
+5. Preferencias de la extensión: **Ruta del proyecto** (o deja que auto-detecte)
 6. Recargar GNOME Shell (Wayland: cerrar sesión; Xorg: Alt+F2 → `r`)
+
+Desde la extensión puedes **Start/Stop** del daemon, conectar túneles y
+**editar** definiciones (panel izquierdo → Guardar escribe `tunnels.yaml`).

@@ -1,0 +1,303 @@
+/**
+ * EditPanel — Panel lateral izquierdo para editar un túnel.
+ *
+ * No se inserta bajo la lista: vive a la izquierda de la columna principal.
+ * Guardar / Cerrar / Cancelar lo ocultan y reducen el ancho del menú.
+ */
+
+import St from 'gi://St';
+import Clutter from 'gi://Clutter';
+
+const TYPES = ['sshuttle', 'reverse', 'both'];
+
+function makeEntry(hint, initial) {
+    const entry = new St.Entry({
+        style_class: 'tss-edit-entry',
+        hint_text: hint || '',
+        can_focus: true,
+        x_expand: true,
+    });
+    if (initial != null && initial !== '')
+        entry.set_text(String(initial));
+    entry.connect('button-press-event', () => {
+        entry.clutter_text.grab_key_focus();
+        return Clutter.EVENT_STOP;
+    });
+    return entry;
+}
+
+function fieldRow(labelText, widget) {
+    const col = new St.BoxLayout({
+        vertical: true,
+        style_class: 'tss-edit-field',
+        x_expand: true,
+    });
+    col.add_child(new St.Label({
+        text: labelText,
+        style_class: 'tss-edit-label',
+    }));
+    col.add_child(widget);
+    return col;
+}
+
+/**
+ * @param {import('../apiClient.js').ApiClient} client
+ */
+export function createEditPanel(client) {
+    const root = new St.BoxLayout({
+        vertical: true,
+        style_class: 'tss-panel tss-edit-panel',
+        x_expand: true,
+        visible: false,
+    });
+
+    const header = new St.BoxLayout({ style_class: 'tss-edit-header', x_expand: true });
+    const title = new St.Label({
+        text: 'EDIT TUNNEL',
+        style_class: 'tss-section',
+        x_expand: true,
+    });
+    const closeBtn = new St.Button({
+        style_class: 'tss-log-btn',
+        child: new St.Label({ text: 'Cerrar' }),
+    });
+    header.add_child(title);
+    header.add_child(closeBtn);
+    root.add_child(header);
+
+    const form = new St.BoxLayout({
+        vertical: true,
+        style_class: 'tss-edit-form',
+        x_expand: true,
+    });
+    root.add_child(form);
+
+    const statusLbl = new St.Label({ text: '', style_class: 'tss-status' });
+    root.add_child(statusLbl);
+
+    let editingId = null;
+    let hadDepends = false;
+    let entries = {};
+    let typeButtons = {};
+    let selectedType = 'sshuttle';
+    let squidOn = false;
+    let squidBtn = null;
+
+    function setType(t) {
+        selectedType = t;
+        for (const [key, btn] of Object.entries(typeButtons))
+            btn.style_class = key === t ? 'tss-filter active' : 'tss-filter';
+        syncTypeVisibility();
+    }
+
+    function syncTypeVisibility() {
+        const needsNets = selectedType === 'sshuttle' || selectedType === 'both';
+        const needsRev = selectedType === 'reverse' || selectedType === 'both';
+        if (entries.networksRow)
+            entries.networksRow.visible = needsNets;
+        if (entries.portsRow)
+            entries.portsRow.visible = needsRev;
+        if (entries.squidRow)
+            entries.squidRow.visible = needsRev;
+    }
+
+    function rebuildForm(tunnel) {
+        form.destroy_all_children();
+        entries = {};
+        typeButtons = {};
+
+        entries.name = makeEntry('Nombre', tunnel.name || '');
+        form.add_child(fieldRow('Nombre', entries.name));
+
+        entries.description = makeEntry('Descripción', tunnel.description || '');
+        form.add_child(fieldRow('Descripción', entries.description));
+
+        entries.remote = makeEntry('alias o user@host', tunnel.remote || '');
+        form.add_child(fieldRow('Remote SSH', entries.remote));
+
+        const typeRow = new St.BoxLayout({ style_class: 'tss-filters', x_expand: true });
+        for (const t of TYPES) {
+            const btn = new St.Button({
+                style_class: t === selectedType ? 'tss-filter active' : 'tss-filter',
+                child: new St.Label({ text: t }),
+            });
+            btn.connect('clicked', () => setType(t));
+            typeButtons[t] = btn;
+            typeRow.add_child(btn);
+        }
+        form.add_child(fieldRow('Tipo', typeRow));
+
+        // Networks: una CIDR por fila (vertical), + añadir / quitar.
+        const netsList = new St.BoxLayout({
+            vertical: true,
+            style_class: 'tss-net-list',
+            x_expand: true,
+        });
+        entries.networkEntries = [];
+
+        function addNetworkRow(value) {
+            const row = new St.BoxLayout({
+                style_class: 'tss-net-row',
+                x_expand: true,
+            });
+            const entry = makeEntry('10.10.0.0/24', value || '');
+            entry.style_class = 'tss-edit-entry tss-net-entry';
+            const removeBtn = new St.Button({
+                style_class: 'tss-log-btn',
+                child: new St.Label({ text: '×' }),
+            });
+            removeBtn.connect('clicked', () => {
+                const idx = entries.networkEntries.indexOf(entry);
+                if (idx >= 0)
+                    entries.networkEntries.splice(idx, 1);
+                netsList.remove_child(row);
+                row.destroy();
+            });
+            row.add_child(entry);
+            row.add_child(removeBtn);
+            netsList.add_child(row);
+            entries.networkEntries.push(entry);
+        }
+
+        const initialNets = Array.isArray(tunnel.networks) ? tunnel.networks : [];
+        if (initialNets.length) {
+            for (const n of initialNets)
+                addNetworkRow(n);
+        } else {
+            addNetworkRow('');
+        }
+
+        const addNetBtn = new St.Button({
+            style_class: 'tss-log-btn',
+            child: new St.Label({ text: '+ Añadir red' }),
+            x_expand: true,
+        });
+        addNetBtn.connect('clicked', () => addNetworkRow(''));
+
+        const netsWrap = new St.BoxLayout({
+            vertical: true,
+            style_class: 'tss-net-wrap',
+            x_expand: true,
+        });
+        netsWrap.add_child(netsList);
+        netsWrap.add_child(addNetBtn);
+        entries.networksRow = fieldRow('Networks (CIDR)', netsWrap);
+        form.add_child(entries.networksRow);
+
+        const portsBox = new St.BoxLayout({ style_class: 'tss-edit-ports', x_expand: true });
+        entries.local_port = makeEntry('local', tunnel.local_port ?? 3128);
+        entries.remote_port = makeEntry('remoto', tunnel.remote_port ?? 3128);
+        portsBox.add_child(fieldRow('Puerto local', entries.local_port));
+        portsBox.add_child(fieldRow('Puerto remoto', entries.remote_port));
+        entries.portsRow = portsBox;
+        form.add_child(portsBox);
+
+        squidBtn = new St.Button({
+            style_class: squidOn ? 'tss-primary-btn' : 'tss-log-btn',
+            child: new St.Label({ text: squidOn ? 'Squid: ON' : 'Squid: OFF' }),
+        });
+        squidBtn.connect('clicked', () => {
+            squidOn = !squidOn;
+            squidBtn.style_class = squidOn ? 'tss-primary-btn' : 'tss-log-btn';
+            squidBtn.child.text = squidOn ? 'Squid: ON' : 'Squid: OFF';
+        });
+        entries.squidRow = fieldRow('Proxy Squid', squidBtn);
+        form.add_child(entries.squidRow);
+
+        entries.depends_on = makeEntry('id del túnel padre (opcional)', tunnel.depends_on || '');
+        form.add_child(fieldRow('depends_on', entries.depends_on));
+
+        const actions = new St.BoxLayout({ style_class: 'tss-actions', x_expand: true });
+        const saveBtn = new St.Button({
+            style_class: 'tss-primary-btn',
+            child: new St.Label({ text: 'Guardar' }),
+        });
+        const cancelBtn = new St.Button({
+            style_class: 'tss-danger-btn',
+            child: new St.Label({ text: 'Cancelar' }),
+        });
+        saveBtn.connect('clicked', () => save());
+        cancelBtn.connect('clicked', () => api.hide());
+        actions.add_child(saveBtn);
+        actions.add_child(cancelBtn);
+        form.add_child(actions);
+
+        syncTypeVisibility();
+    }
+
+    async function save() {
+        if (!editingId)
+            return;
+        statusLbl.text = 'Guardando…';
+
+        const patch = {
+            name: (entries.name.get_text() || '').trim(),
+            description: (entries.description.get_text() || '').trim(),
+            remote: (entries.remote.get_text() || '').trim(),
+            type: selectedType,
+        };
+
+        if (selectedType === 'sshuttle' || selectedType === 'both') {
+            const list = entries.networkEntries || [];
+            patch.networks = list
+                .map(e => (e.get_text() || '').trim())
+                .filter(Boolean);
+        }
+        if (selectedType === 'reverse' || selectedType === 'both') {
+            patch.local_port = parseInt(entries.local_port.get_text(), 10) || 3128;
+            patch.remote_port = parseInt(entries.remote_port.get_text(), 10) || 3128;
+            patch.squid = squidOn;
+        }
+
+        const dep = (entries.depends_on.get_text() || '').trim();
+        if (dep)
+            patch.depends_on = dep;
+        else if (hadDepends)
+            patch.depends_on = null;
+
+        try {
+            const data = await client.updateTunnel(editingId, patch);
+            statusLbl.text = data.message || 'Guardado';
+            api.onSaved?.(data.tunnel || null);
+            api.hide();
+        } catch (e) {
+            statusLbl.text = String(e.message || e);
+        }
+    }
+
+    const api = {
+        root,
+        onSaved: null,
+        onClose: null,
+        isOpen() {
+            return root.visible;
+        },
+        editingId() {
+            return editingId;
+        },
+        hide() {
+            editingId = null;
+            root.visible = false;
+            form.destroy_all_children();
+            entries = {};
+            typeButtons = {};
+            statusLbl.text = '';
+            api.onClose?.();
+        },
+        show(tunnel) {
+            if (!tunnel || !tunnel.id)
+                return;
+            editingId = String(tunnel.id);
+            hadDepends = !!tunnel.depends_on;
+            selectedType = tunnel.type || 'sshuttle';
+            squidOn = !!tunnel.squid;
+            root.visible = true;
+            title.text = `EDIT · ${tunnel.name || tunnel.id}`;
+            statusLbl.text = `id: ${editingId} (fijo)`;
+            rebuildForm(tunnel);
+        },
+    };
+
+    closeBtn.connect('clicked', () => api.hide());
+    return api;
+}

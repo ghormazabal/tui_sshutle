@@ -80,5 +80,18 @@ Esquema `org.gnome.shell.extensions.tui-sshutle`:
 | `panel-width` | `520` | Ancho del popup |
 
 Tras instalar la extensión, abre Preferencias y define **Ruta del proyecto**
-(por ejemplo `$HOME/proyectos/tui_sshutle`). Sin eso, Start/Stop no pueden
-ejecutar `daemon.sh`.
+(por ejemplo `$HOME/Github/tui_sshutle`). Si está vacía, la extensión intenta
+auto-detectar carpetas típicas bajo `$HOME` que contengan `daemon.sh`.
+Sin una ruta válida, ▶ Start / ■ Stop no pueden ejecutar el script.
+
+## Permisos de `tunnels.yaml`
+
+Cuando el daemon/TUI guarda desde el contenedor (proceso root), el archivo
+podría quedar `root:root` y el IDE del host no lo editaría. `save_config`
+intenta `chown`/`chmod` al UID/GID del directorio `config/` tras escribir.
+Si aun así queda ilegible:
+
+```bash
+docker run --rm -v "$PWD/config:/config" alpine \
+  chown "$(id -u):$(id -g)" /config/tunnels.yaml /config/tunnels.yaml.bak
+```

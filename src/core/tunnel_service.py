@@ -14,7 +14,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from src.core.config_manager import get_squid_config, get_tunnels
+from src.core.config_manager import get_squid_config, get_tunnels, save_tunnels
 from src.core.docker_manager import DockerManager
 from src.core.tunnel_manager import TunnelManager, TunnelStatus
 
@@ -257,3 +257,100 @@ class TunnelService:
         if status in _BUSY:
             return cls.disconnect(tunnel_id)
         return cls.connect(tunnel_id)
+
+    # ------------------------------------------------------------------
+    # CRUD de definición YAML (para TUI / extensión GNOME)
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def update_definition(cls, tunnel_id: str, patch: dict[str, Any]) -> tuple[bool, str, dict | None]:
+        """Actualiza atributos de un túnel en ``tunnels.yaml``.
+
+        Campos editables: name, description, remote, type, networks,
+        local_port, remote_port, squid, depends_on.
+        El ``id`` no cambia (es la clave estable de la API / depends_on).
+
+        Returns:
+            (ok, mensaje, definición_resultante | None)
+        """
+        if not isinstance(patch, dict):
+            return False, "cuerpo JSON inválido", None
+
+        tunnels = list(cls.list_definitions())
+        idx = next((i for i, t in enumerate(tunnels) if t.get("id") == tunnel_id), None)
+        if idx is None:
+            return False, f"Túnel '{tunnel_id}' no encontrado", None
+
+        current = dict(tunnels[idx])
+        # No permitir renombrar id desde el patch (rompe depends_on / runtime).
+        patch = {k: v for k, v in patch.items() if k != "id"}
+
+        allowed = {
+            "name", "description", "remote", "type", "networks",
+            "local_port", "remote_port", "squid", "depends_on",
+        }
+        unknown = set(patch) - allowed
+        if unknown:
+            return False, f"campos no permitidos: {', '.join(sorted(unknown))}", None
+
+        merged = {**current, **patch}
+
+        # Normalizar / validar
+        name = str(merged.get("name", "")).strip()
+        remote = str(merged.get("remote", "")).strip()
+        if not name or not remote:
+            return False, "name y remote son obligatorios", None
+
+        t_type = str(merged.get("type", "sshuttle")).strip().lower()
+        if t_type not in ("sshuttle", "reverse", "both"):
+            return False, "type debe ser sshuttle | reverse | both", None
+
+        clean: dict[str, Any] = {
+            "id": tunnel_id,
+            "name": name,
+            "description": str(merged.get("description", "") or ""),
+            "remote": remote,
+            "type": t_type,
+        }
+
+        if t_type in ("sshuttle", "both"):
+            networks = merged.get("networks", [])
+            if isinstance(networks, str):
+                networks = [ln.strip() for ln in networks.splitlines() if ln.strip()]
+            if not isinstance(networks, list):
+                return False, "networks debe ser una lista de CIDR", None
+            networks = [str(n).strip() for n in networks if str(n).strip()]
+            if not networks:
+                return False, "sshuttle/both requiere al menos una red en networks", None
+            clean["networks"] = networks
+
+        if t_type in ("reverse", "both"):
+            try:
+                clean["local_port"] = int(merged.get("local_port", 3128))
+                clean["remote_port"] = int(merged.get("remote_port", 3128))
+            except (TypeError, ValueError):
+                return False, "local_port y remote_port deben ser enteros", None
+            clean["squid"] = bool(merged.get("squid", False))
+
+        depends = merged.get("depends_on", current.get("depends_on"))
+        # Explicit null / "" en el patch → eliminar depends_on
+        if "depends_on" in patch:
+            raw_dep = patch.get("depends_on")
+            if raw_dep is None or str(raw_dep).strip() == "":
+                depends = None
+            else:
+                depends = str(raw_dep).strip()
+
+        if depends:
+            dep = str(depends).strip()
+            if dep == tunnel_id:
+                return False, "depends_on no puede apuntar a sí mismo", None
+            clean["depends_on"] = dep
+
+        tunnels[idx] = clean
+        try:
+            save_tunnels(tunnels)
+        except OSError as exc:
+            return False, f"no se pudo guardar tunnels.yaml: {exc}", None
+
+        return True, f"Túnel '{tunnel_id}' actualizado", clean

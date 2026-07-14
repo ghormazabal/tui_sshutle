@@ -6,7 +6,7 @@ en loopback para la extensión GNOME (u otros clientes locales).
 ## Arranque / parada
 
 ```bash
-./daemon.sh start      # build + compose --profile daemon up -d
+./daemon.sh start      # build + up -d + espera /api/health
 ./daemon.sh status     # contenedor + curl /api/health
 ./daemon.sh logs       # docker compose logs -f
 ./daemon.sh stop
@@ -20,6 +20,15 @@ Equivalente manual:
 docker compose --profile daemon up -d tui_sshutle_daemon
 curl -s http://127.0.0.1:18765/api/health
 ```
+
+## Qué hace `daemon.sh start`
+
+1. Aborta si existe el contenedor interactivo `tui_sshutle` (TUI).
+2. Exporta un PATH mínimo seguro (`/usr/local/bin:/usr/bin:/bin`) para
+   invocaciones desde GNOME Shell.
+3. `docker compose --profile daemon build --quiet`
+4. `docker compose --profile daemon up -d tui_sshutle_daemon`
+5. Hasta 30 s de polling a `${API_URL}/api/health`; si no responde, exit 1.
 
 ## Qué hace el contenedor
 
@@ -41,7 +50,9 @@ Compose (`tui_sshutle_daemon`):
 ```bash
 curl -s http://127.0.0.1:18765/api/health
 curl -s http://127.0.0.1:18765/api/tunnels | head
-curl -s -X POST http://127.0.0.1:18765/api/tunnels/MI_ID/connect
+curl -s -X PUT http://127.0.0.1:18765/api/tunnels/MI_ID \
+  -H 'Content-Type: application/json' \
+  -d '{"description":"ejemplo"}'
 ```
 
 Con token:
@@ -66,3 +77,4 @@ Para pasar de TUI a daemon: cierra la TUI y luego `./daemon.sh start`.
 | `run.sh` | Solo TUI interactiva |
 | `reinstall.sh --daemon` | Rebuild + restart tras cambiar `src/` |
 | `reinstall.sh --all` | Daemon + extensión |
+| Extensión ▶ Start | Llama a `daemon.sh start` con cwd/PATH correctos |

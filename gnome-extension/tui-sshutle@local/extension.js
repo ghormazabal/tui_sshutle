@@ -1,11 +1,10 @@
 /**
  * extension.js — Indicador de panel GNOME para TuiSshuttle.
  *
- * Muestra un icono en la barra superior. Al abrirlo: buscar túneles, paginar
- * de 5 en 5, conectar/desconectar, y arrancar/detener el contenedor daemon
- * (vía ./daemon.sh en project-path).
- *
- * Requiere GNOME Shell 46+ (ES modules).
+ * Layout:
+ *   [ Edit (izquierda, opcional) | Main (header + tunnels + log) ]
+ * El formulario de edición no alarga el menú hacia abajo: abre un panel
+ * lateral y al Guardar/Cerrar se oculta reduciendo el ancho.
  */
 
 import GObject from 'gi://GObject';
@@ -18,10 +17,14 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import { ApiClient } from './apiClient.js';
-import { runDaemonScript } from './daemonControl.js';
+import { runDaemonScript, resolveProjectPath, waitForApi } from './daemonControl.js';
 import { createHeader, summaryFromCounts } from './panels/HeaderPanel.js';
 import { createTunnelsPanel } from './panels/TunnelsPanel.js';
 import { createTrafficPanel } from './panels/TrafficPanel.js';
+import { createEditPanel } from './panels/EditPanel.js';
+
+/** Ancho del panel lateral de edición (px). */
+const EDIT_WIDTH = 340;
 
 const PanelIndicator = GObject.registerClass(
 class PanelIndicator extends PanelMenu.Button {
@@ -33,6 +36,9 @@ class PanelIndicator extends PanelMenu.Button {
         this._timer = 0;
         this._busy = false;
         this._daemonBusy = false;
+        this._lastDaemonMsg = '';
+        this._holdErrorUntil = 0;
+        this._baseWidth = 520;
 
         this._icon = new St.Icon({
             icon_name: 'network-transmit-receive-symbolic',
@@ -54,9 +60,13 @@ class PanelIndicator extends PanelMenu.Button {
         this.menu.connect('open-state-changed', (_menu, open) => {
             if (open)
                 this._refreshAll();
+            else if (this._edit?.isOpen())
+                this._edit.hide();
         });
 
         this._settingsChangedId = this._settings.connect('changed', () => {
+            this._baseWidth = this._client.panelWidth();
+            this._syncShellWidth();
             this._armTimer();
             if (this.menu.isOpen)
                 this._refreshAll();
@@ -64,16 +74,40 @@ class PanelIndicator extends PanelMenu.Button {
     }
 
     _projectPath() {
-        return (this._settings.get_string('project-path') || '').trim();
+        try {
+            return resolveProjectPath(this._settings);
+        } catch (_) {
+            return (this._settings.get_string('project-path') || '').trim();
+        }
+    }
+
+    _syncShellWidth() {
+        const extra = this._edit?.isOpen() ? EDIT_WIDTH + 12 : 0;
+        this._shell.set_width(this._baseWidth + extra);
+        if (this._mainCol)
+            this._mainCol.set_width(this._baseWidth);
+        if (this._edit?.root)
+            this._edit.root.set_width(EDIT_WIDTH);
     }
 
     _buildMenu() {
-        const width = this._client.panelWidth();
+        this._baseWidth = this._client.panelWidth();
+
+        // Contenedor raíz horizontal: edit | main
         this._shell = new St.BoxLayout({
-            vertical: true,
-            style_class: 'tss-shell',
+            style_class: 'tss-shell tss-shell-row',
+            x_expand: true,
         });
-        this._shell.set_width(width);
+
+        this._edit = createEditPanel(this._client);
+        this._edit.root.set_width(EDIT_WIDTH);
+
+        this._mainCol = new St.BoxLayout({
+            vertical: true,
+            style_class: 'tss-main-col',
+            x_expand: true,
+        });
+        this._mainCol.set_width(this._baseWidth);
 
         this._header = createHeader(this._client);
         this._tunnels = createTunnelsPanel(this._client);
@@ -100,15 +134,32 @@ class PanelIndicator extends PanelMenu.Button {
             this._refreshAll();
         };
         this._tunnels.onSelect = tunnel => {
-            // Fire-and-forget; TrafficPanel captura errores internamente.
+            // Log en la columna principal; no cierra el editor lateral.
             this._traffic.show(tunnel).catch(e => {
                 this._header.setApiLine(String(e.message || e));
             });
         };
+        this._tunnels.onEdit = tunnel => {
+            this._edit.show(tunnel);
+            this._syncShellWidth();
+        };
+        this._edit.onSaved = () => {
+            this._header.setApiLine('Túnel guardado en tunnels.yaml');
+            this._syncShellWidth();
+            this._refreshAll();
+        };
+        this._edit.onClose = () => {
+            this._syncShellWidth();
+        };
 
-        this._shell.add_child(this._header.root);
-        this._shell.add_child(this._tunnels.root);
-        this._shell.add_child(this._traffic.root);
+        this._mainCol.add_child(this._header.root);
+        this._mainCol.add_child(this._tunnels.root);
+        this._mainCol.add_child(this._traffic.root);
+
+        // Edit a la izquierda; main a la derecha.
+        this._shell.add_child(this._edit.root);
+        this._shell.add_child(this._mainCol);
+        this._syncShellWidth();
 
         const item = new PopupMenu.PopupBaseMenuItem({
             reactive: false,
@@ -124,22 +175,33 @@ class PanelIndicator extends PanelMenu.Button {
             return;
         this._daemonBusy = true;
         this._header.setDaemonBusy(true);
-        this._header.setApiLine(`${subcommand} daemon…`);
+        this._lastDaemonMsg = `${subcommand} daemon…`;
+        this._header.setApiLine(this._lastDaemonMsg);
         try {
-            const result = await runDaemonScript(this._projectPath(), subcommand);
-            const msg = (result.stdout || '').split('\n').filter(Boolean).pop() ||
-                `daemon.sh ${subcommand} OK`;
-            this._header.setApiLine(msg);
+            const result = await runDaemonScript(
+                this._projectPath(),
+                subcommand,
+                180000,
+                this._settings,
+            );
+            if (subcommand === 'start' || subcommand === 'restart') {
+                this._header.setApiLine('Esperando API…');
+                await waitForApi(this._client, 45000);
+                this._lastDaemonMsg = 'Daemon online';
+            } else {
+                this._lastDaemonMsg = (result.stdout || '')
+                    .split('\n').filter(Boolean).pop() ||
+                    `daemon.sh ${subcommand} OK`;
+            }
+            this._header.setApiLine(this._lastDaemonMsg);
+            await this._refreshAll();
         } catch (e) {
-            this._header.setApiLine(String(e.message || e));
+            this._lastDaemonMsg = String(e.message || e);
+            this._header.setApiLine(this._lastDaemonMsg);
+            this._holdErrorUntil = GLib.get_monotonic_time() + 8 * 1000 * 1000;
         } finally {
             this._daemonBusy = false;
             this._header.setDaemonBusy(false);
-            // Tras start la API tarda un momento en escuchar.
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
-                this._refreshAll();
-                return GLib.SOURCE_REMOVE;
-            });
         }
     }
 
@@ -166,7 +228,7 @@ class PanelIndicator extends PanelMenu.Button {
     }
 
     async _refreshAll({ quiet = false } = {}) {
-        if (this._busy)
+        if (this._busy || this._daemonBusy)
             return;
         this._busy = true;
         try {
@@ -189,9 +251,14 @@ class PanelIndicator extends PanelMenu.Button {
         } catch (e) {
             this._setDot('bad');
             if (!quiet) {
-                this._header.setOnline(false, String(e.message || e));
+                const holding = this._holdErrorUntil &&
+                    GLib.get_monotonic_time() < this._holdErrorUntil;
+                this._header.setOnline(
+                    false,
+                    holding ? this._lastDaemonMsg : String(e.message || e),
+                );
                 this._tunnels.setError(
-                    'Daemon offline. Usa ▶ Start o: ./daemon.sh start'
+                    'Daemon offline. Usa ▶ Start (o configura Ruta del proyecto en Preferencias).'
                 );
             }
         } finally {
