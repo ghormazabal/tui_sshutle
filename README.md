@@ -8,8 +8,9 @@ Documentación detallada: [`docs/`](docs/README.md).
 
 - **Interfaz TUI** basada en [Textual](https://textual.textualize.io/)
 - **Daemon + API HTTP local** (`127.0.0.1:18765`) para control en segundo plano
-- **Extensión GNOME Shell** (`tui-sshutle@local`) — panel con Start/Stop,
-  lista paginada, Edit lateral y logs
+- **Extensión GNOME Shell** (`tui-sshutle@local`, GNOME 46–48) — panel con
+  Start/Stop del daemon, lista paginada y filtrada (ordenada por uso),
+  Edit lateral, logs y sparklines. Detalle: [docs/gnome-extension.md](docs/gnome-extension.md)
 - **Edición de túneles desde el panel** — `PUT` a la API escribe `tunnels.yaml`
 - **Conexiones múltiples simultáneas** — conecta/desconecta túneles de forma independiente
 - **Tres tipos de túnel** por entrada:
@@ -87,13 +88,40 @@ cp config/tunnels.yaml.example config/tunnels.yaml
 
 ### Opción B — Daemon + extensión GNOME (recomendado en escritorio)
 
+Requiere GNOME Shell 46, 47 u 48 y el daemon en `http://127.0.0.1:18765`.
+
 ```bash
 ./daemon.sh start
 ./install-gnome-extension.sh
 # gnome-extensions enable tui-sshutle@local   # si hace falta
 ```
 
-Detalle: [docs/daemon.md](docs/daemon.md) y [docs/gnome-extension.md](docs/gnome-extension.md).
+En **Wayland**, cierra sesión y vuelve a entrar para cargar la extensión.
+En **Xorg**, Alt+F2 → `r`.
+
+El icono de la barra abre un popup con:
+
+- **DAEMON**: Start / Stop (ejecutan `./daemon.sh`) y estado Online/Offline
+- **Disconnect all**, buscador, filtros Todos / Connected / In progress / Down
+  y lista paginada (5 por página)
+- En cada fila: **Edit**, **Log** y el badge para conectar o desconectar
+- Panel **DETAIL / LOG** (sparklines y últimas líneas de salida)
+
+En Preferencias se configura la URL de la API, el token opcional
+(`TUI_SSHUTLE_API_TOKEN`), la ruta del repo (para Start/Stop), el intervalo
+de refresco (3 s por defecto) y el ancho del panel.
+
+La lista llega ya ordenada por uso (`connect_count`, luego `last_used`,
+luego el nombre). El contador vive en `config/tunnel_usage.json`, no en
+`tunnels.yaml`. Hasta que conectes un túnel, todos cuentan 0 y se listan
+por nombre.
+
+Tras un `git pull`: `./reinstall.sh` (solo extensión) o `./reinstall.sh --all`
+si también cambió el daemon, y recarga GNOME Shell.
+
+Guía completa: [docs/gnome-extension.md](docs/gnome-extension.md)
+(instalación con copia o symlink, GSettings, actualización y
+troubleshooting). El daemon se documenta en [docs/daemon.md](docs/daemon.md).
 
 > No ejecutes TUI y daemon a la vez sobre los mismos túneles.
 
