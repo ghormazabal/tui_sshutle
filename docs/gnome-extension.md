@@ -7,6 +7,288 @@ La extensión no ejecuta sshuttle en el host. Es un cliente del **daemon**
 Docker: habla con la API HTTP local (por defecto `http://127.0.0.1:18765`)
 y, para Start/Stop, lanza `./daemon.sh` en el directorio del repo.
 
+## Manual paso a paso: de cero a tu primer túnel
+
+Esta sección lleva a alguien desde un Ubuntu/GNOME vacío hasta conectar un
+túnel con la extensión. El resto del documento detalla el popup, las
+preferencias, la actualización y el troubleshooting.
+
+### 1. Prerrequisitos
+
+Necesitas:
+
+- Ubuntu con **GNOME Shell 46, 47 u 48** (Wayland es lo habitual en 24.04)
+- **Docker** y el plugin **Docker Compose**, y tu usuario en el grupo `docker`
+- **git** y **curl** (para clonar y comprobar la API)
+
+Comprueba las versiones:
+
+```bash
+gnome-shell --version
+docker --version
+docker compose version
+git --version
+curl --version | head -n 1
+groups
+```
+
+Deberías ver una línea `GNOME Shell 46.x` (o 47/48), `docker compose`
+respondiendo sin error, y `docker` en la salida de `groups`.
+
+Si tu usuario no está en el grupo `docker`:
+
+```bash
+sudo usermod -aG docker "$USER"
+```
+
+Cierra sesión y vuelve a entrar (o `newgrp docker`) y verifica con
+`docker info` que no pide `sudo`.
+
+### 2. Clonar el repo
+
+```bash
+git clone https://github.com/ghormazabal/tui_sshutle.git
+cd tui_sshutle
+```
+
+Deberías ver, entre otros, `daemon.sh`, `install-gnome-extension.sh`,
+`config/tunnels.yaml.example` y `gnome-extension/tui-sshutle@local/`.
+
+### 3. Preparar la configuración
+
+`config/tunnels.yaml` y `config/ssh/` están en `.gitignore`: no se suben
+al repo. Empieza por las plantillas públicas.
+
+```bash
+cp config/tunnels.yaml.example config/tunnels.yaml
+mkdir -p config/ssh
+cp -a config/ssh.example/. config/ssh/
+chmod 700 config/ssh
+find config/ssh -type d -exec chmod 700 {} \;
+find config/ssh -type f -exec chmod 600 {} \;
+```
+
+Las claves deben quedar en modo `600` y los directorios en `700` (el mismo
+criterio que usa `./copy-ssh-config.sh`).
+
+Si ya tienes un `~/.ssh` real y quieres usarlo en lugar del ejemplo:
+
+```bash
+./copy-ssh-config.sh
+```
+
+Ese script copia `~/.ssh` a `config/ssh/` resolviendo symlinks y aplica
+esos permisos. Revisa el resultado antes de continuar.
+
+Edita `config/tunnels.yaml` y deja al menos un túnel con datos **tuyos**
+(el ejemplo es solo una plantilla). Campos mínimos para un túnel
+`sshuttle`:
+
+```yaml
+tunnels:
+  - id: mi-servidor          # identificador estable (no se cambia desde el panel)
+    type: sshuttle           # sshuttle | reverse | both
+    name: MI-SERVIDOR
+    description: Servidor de ejemplo
+    remote: user@192.168.1.100   # alias de config/ssh/config, o user@host
+    networks:
+      - 10.10.0.0/24         # subredes que sshuttle debe enrutar
+```
+
+`remote` tiene que resolver con tu `config/ssh/config` (un `Host` o un
+`user@host`). Ajusta `IdentityFile` y el host en `config/ssh/` para que
+apunten a una clave y un destino reales. En `reverse` o `both` hacen falta
+además `local_port`, `remote_port` y, si corresponde, `squid: true`.
+Detalle de todos los campos: [configuration.md](configuration.md).
+
+### 4. Token de la API (opcional)
+
+Por defecto la API en localhost no exige token. Si quieres uno, crea un
+archivo `.env` en la raíz del repo (está en `.gitignore`). `./daemon.sh start`
+corre `docker compose` desde esa raíz, y Compose interpola las variables
+de `.env` en `TUI_SSHUTLE_API_TOKEN`:
+
+```bash
+printf 'TUI_SSHUTLE_API_TOKEN=elige-un-secreto\n' > .env
+chmod 600 .env
+```
+
+También puedes exportarla en la shell (`export TUI_SSHUTLE_API_TOKEN=…`)
+antes de `./daemon.sh start`. Si defines un token, tendrás que ponerlo
+igual en las preferencias de la extensión y en el header de `curl`.
+
+### 5. Levantar el daemon y comprobar la API
+
+```bash
+./daemon.sh start
+```
+
+Deberías ver algo como:
+
+```
+Daemon iniciado. API: http://127.0.0.1:18765/api/health
+Logs: ./daemon.sh logs
+```
+
+El script construye la imagen si hace falta, levanta el contenedor
+`tui_sshutle_daemon` y espera hasta 30 s a que responda
+`GET /api/health`. Comprueba tú mismo:
+
+```bash
+curl -sS http://127.0.0.1:18765/api/health
+./daemon.sh status
+```
+
+La respuesta de health es un JSON con `"ok": true`, `"service": "tui_sshutle"`
+y `"mode": "daemon"`. `./daemon.sh status` muestra el contenedor y el
+mismo ping.
+
+Si configuraste un token:
+
+```bash
+curl -sS -H "X-Tui-Sshuttle-Token: $TUI_SSHUTLE_API_TOKEN" \
+  http://127.0.0.1:18765/api/health
+```
+
+Sin el header, la API responde `401` (`token inválido o ausente`).
+
+Si `./daemon.sh start` aborta porque existe el contenedor `tui_sshutle`,
+cierra la TUI (`./run.sh`) primero: no uses ambos a la vez.
+
+### 6. Instalar la extensión
+
+Desde la raíz del repo:
+
+```bash
+./install-gnome-extension.sh
+```
+
+El script copia `gnome-extension/tui-sshutle@local` a
+`~/.local/share/gnome-shell/extensions/tui-sshutle@local`, compila los
+schemas con `glib-compile-schemas` e intenta
+`gnome-extensions enable tui-sshutle@local`. Deberías ver
+`Extensión instalada en: …` y, si el Shell está listo, `Extensión habilitada.`
+
+Si no quedó habilitada:
+
+```bash
+gnome-extensions enable tui-sshutle@local
+```
+
+A mano (copia o symlink), los comandos están más abajo, en
+[Instalación](#instalación).
+
+### 7. Cerrar sesión y comprobar el icono
+
+En **Wayland**, cierra sesión y vuelve a entrar (el JS de una extensión
+nueva no se carga en caliente). En **Xorg**, Alt+F2 → `r`.
+
+En la barra superior debería aparecer el icono
+`network-transmit-receive-symbolic` (red) con un punto de color a la
+derecha: gris si el daemon responde pero no hay túneles arriba, verde si
+hay alguno conectado, rojo si la API no responde.
+
+Puedes confirmar:
+
+```bash
+ls ~/.local/share/gnome-shell/extensions/tui-sshutle@local
+gnome-extensions list --enabled | grep tui-sshutle
+```
+
+### 8. Configurar las preferencias
+
+Ábrela con Extension Manager o:
+
+```bash
+gnome-extensions prefs tui-sshutle@local
+```
+
+Revisa:
+
+- **URL base**: `http://127.0.0.1:18765` (salvo que hayas cambiado host o puerto)
+- **Token**: el mismo valor que `TUI_SSHUTLE_API_TOKEN`, o vacío si no usas token
+- **Ruta del proyecto**: ruta absoluta del clone (donde está `daemon.sh`).
+  Si la dejas vacía, la extensión busca en rutas típicas bajo `$HOME`
+  (`Github/tui_sshutle`, `Projects/…`, etc.) y la guarda al acertar
+
+El refresco por defecto es 3 s y el ancho del panel 520 px. Los cambios
+de preferencias se aplican en caliente; no hace falta volver a cerrar
+sesión.
+
+### 9. Primer uso: conectar y desconectar
+
+1. Pulsa el icono de la barra. El popup debe mostrar **DAEMON** con el
+   badge **Online** y, en **TUNNELS**, los túneles de tu `tunnels.yaml`.
+   Si sale **Offline**, usa **▶ Start** o revisa `./daemon.sh status`.
+2. Escribe en el buscador (nombre, id o host) o usa los filtros
+   **Todos** / **Connected** / **In progress** / **Down**.
+3. En la fila, pulsa el badge de estado (**Offline**). Eso llama a
+   `POST /api/tunnels/{id}/toggle` y el badge pasa a **Connecting**
+   (o **Probing** / **Slow** mientras corre la sonda) y, si el SSH y el
+   destino responden, a **Connected** (verde). El punto de la barra
+   también debería ponerse verde.
+4. Pulsa **Log**: abajo, en **DETAIL / LOG**, ves las sparklines y las
+   últimas líneas de salida del túnel.
+5. Vuelve a pulsar el badge (**Connected**) para desconectar. El estado
+   vuelve a **Offline**.
+
+Si el badge se queda en **Error** o **Unreachable**, mira el Log del
+panel o `./daemon.sh logs` (SSH, sonda o redes).
+
+### 10. Editar un túnel desde el panel
+
+La extensión **no crea** túneles nuevos (eso se hace en
+`config/tunnels.yaml` o en la TUI). Sí permite **editar** uno existente:
+
+1. Pulsa **Edit** en la fila. Se abre el formulario a la izquierda.
+2. Cambia nombre, descripción, remote, tipo, redes CIDR, puertos, Squid
+   o `depends_on`. El `id` no se puede cambiar.
+3. **Guardar** envía `PUT /api/tunnels/{id}` y reescribe
+   `config/tunnels.yaml` (deja un `.bak`). La lista se refresca.
+   **Cancelar** o **Cerrar** descartan el formulario.
+
+### 11. Desinstalar
+
+```bash
+gnome-extensions disable tui-sshutle@local
+gnome-extensions uninstall tui-sshutle@local
+./daemon.sh stop
+```
+
+`uninstall` quita la extensión del usuario. Si el directorio quedara
+atrás:
+
+```bash
+rm -rf ~/.local/share/gnome-shell/extensions/tui-sshutle@local
+```
+
+`./daemon.sh stop` detiene y elimina el contenedor `tui_sshutle_daemon`.
+En Wayland, cierra sesión para descargar el JS por completo.
+
+Las preferencias pueden quedar en dconf. Para borrarlas:
+
+```bash
+dconf reset -f /org/gnome/shell/extensions/tui-sshutle/
+```
+
+`config/tunnels.yaml` y `config/ssh/` no se tocan: son archivos locales
+tuyos.
+
+### Checklist de verificación
+
+- [ ] `gnome-shell --version` es 46, 47 u 48, y `groups` incluye `docker`
+- [ ] Existen `config/tunnels.yaml` y `config/ssh/` (gitignored), con un
+      túnel y un `remote` reales, y permisos `700`/`600` en `config/ssh/`
+- [ ] `./daemon.sh start` termina con «Daemon iniciado» y
+      `curl -sS http://127.0.0.1:18765/api/health` devuelve `"ok": true`
+- [ ] `tui-sshutle@local` está habilitada y, tras cerrar sesión en
+      Wayland, el icono aparece en la barra
+- [ ] Preferencias: URL `http://127.0.0.1:18765`, token alineado (o vacío)
+      y ruta del proyecto apuntando al clone
+- [ ] El popup muestra **Online**, puedes buscar un túnel, conectarlo
+      hasta **Connected**, ver el **Log** y desconectarlo
+- [ ] **Edit** → **Guardar** actualiza ese túnel en `tunnels.yaml`
+
 ## Requisitos
 
 - GNOME Shell **46, 47 u 48** (`metadata.json` → `shell-version`)

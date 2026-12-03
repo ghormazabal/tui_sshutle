@@ -10,7 +10,8 @@ Documentación detallada: [`docs/`](docs/README.md).
 - **Daemon + API HTTP local** (`127.0.0.1:18765`) para control en segundo plano
 - **Extensión GNOME Shell** (`tui-sshutle@local`, GNOME 46–48) — panel con
   Start/Stop del daemon, lista paginada y filtrada (ordenada por uso),
-  Edit lateral, logs y sparklines. Detalle: [docs/gnome-extension.md](docs/gnome-extension.md)
+  Edit lateral, logs y sparklines. Detalle, con el manual paso a paso:
+  [docs/gnome-extension.md](docs/gnome-extension.md)
 - **Edición de túneles desde el panel** — `PUT` a la API escribe `tunnels.yaml`
 - **Conexiones múltiples simultáneas** — conecta/desconecta túneles de forma independiente
 - **Tres tipos de túnel** por entrada:
@@ -119,9 +120,10 @@ por nombre.
 Tras un `git pull`: `./reinstall.sh` (solo extensión) o `./reinstall.sh --all`
 si también cambió el daemon, y recarga GNOME Shell.
 
-Guía completa: [docs/gnome-extension.md](docs/gnome-extension.md)
-(instalación con copia o symlink, GSettings, actualización y
-troubleshooting). El daemon se documenta en [docs/daemon.md](docs/daemon.md).
+Guía completa (incluye el manual paso a paso, de cero al primer túnel):
+[docs/gnome-extension.md](docs/gnome-extension.md).
+También cubre instalación con copia o symlink, GSettings, actualización y
+troubleshooting. El daemon se documenta en [docs/daemon.md](docs/daemon.md).
 
 > No ejecutes TUI y daemon a la vez sobre los mismos túneles.
 
