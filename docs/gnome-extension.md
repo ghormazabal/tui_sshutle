@@ -148,10 +148,12 @@ chmod 600 .env
 ```
 
 También puedes exportarla en la shell (`export TUI_SSHUTLE_API_TOKEN=…`)
-antes de `./daemon.sh start`. El archivo `.env` lo lee Compose para el
-contenedor; **no** queda exportado en tu shell. Para el `curl` de más
-abajo, usa el mismo valor a mano o carga el archivo
-(`set -a && source .env && set +a`).
+antes de `./daemon.sh start`. Compose interpola `.env` para el contenedor.
+`./daemon.sh start` y `./daemon.sh status` leen el token del entorno o, si
+no está, del `.env` (parseo seguro, **sin** hacer `source`) y lo envían en
+el header `X-Tui-Sshuttle-Token` al consultar `/api/health`. Un `curl`
+manual no usa ese helper: si hay token, poné el header o cargá el valor
+en la shell (`set -a && source .env && set +a`).
 
 El token es **opcional**. Lo que importa es que extensión y daemon
 coincidan:
@@ -181,7 +183,8 @@ Logs: ./daemon.sh logs
 
 El script construye la imagen si hace falta (`docker compose --profile daemon build`),
 levanta el contenedor `tui_sshutle_daemon` (`privileged` y red del host)
-y espera hasta 30 s a que responda `GET /api/health`. La **primera** vez
+y espera hasta 30 s a que responda `GET /api/health` (con el header de
+token si está en el entorno o en `.env`). La **primera** vez
 baja la imagen base y las dependencias: necesita Internet y puede tardar
 varios minutos. El puerto `127.0.0.1:18765` tiene que estar libre; si ya
 hay otro proceso (u otra copia del daemon) el arranque falla o el health
@@ -359,7 +362,8 @@ tuyos.
 - [ ] El servidor remoto tiene Python 3 y tu usuario/clave autorizados,
       y hay ruta de red (o `ProxyJump` / túnel padre ya conectado)
 - [ ] `./daemon.sh start` termina con «Daemon iniciado» y
-      `curl -sS http://127.0.0.1:18765/api/health` devuelve `"ok": true`
+      `./daemon.sh status` (o `curl -sS` a `/api/health`, con
+      `X-Tui-Sshuttle-Token` si hay token) devuelve `"ok": true`
 - [ ] `tui-sshutle@local` está habilitada y, tras cerrar sesión en
       Wayland, el icono aparece en la barra
 - [ ] Preferencias: URL `http://127.0.0.1:18765`, token alineado con el
@@ -777,7 +781,7 @@ túneles que estuvieran activos. Hazlo cuando no haya ninguno conectado.
 
 | Síntoma | Comprobación |
 |---------|--------------|
-| Badge rojo / «Daemon offline» | `./daemon.sh status` y `curl -sS http://127.0.0.1:18765/api/health`. Si está parado: **Start** o `./daemon.sh start` |
+| Badge rojo / «Daemon offline» | `./daemon.sh status` (envía el token si está configurado) o `curl -sS` a `/api/health` con `X-Tui-Sshuttle-Token` si hay token. Si está parado: **Start** o `./daemon.sh start` |
 | Start no levanta el contenedor | Preferencias → **Ruta del proyecto**, o deja que auto-detecte. Mira la línea de estado bajo las acciones |
 | HTTP 401 / token inválido | El daemon tiene token y la extensión no (o no coinciden). Pon el mismo valor en ambos, o deja los dos vacíos. Si solo la extensión tiene token y el daemon no, la API lo ignora y funciona |
 | Unreachable / probe falla | Clave, usuario, `known_hosts` (en modo `key` BatchMode no pregunta), Python 3 en el remoto, o red/salto. Si usas contraseña: `auth_mode` + almacén plano o vault desbloqueado. Revisa el Log y `./daemon.sh logs` |

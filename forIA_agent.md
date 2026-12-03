@@ -289,7 +289,7 @@ set -a && [ -f .env ] && . ./.env && set +a
 
 - **Check:** `test ! -f .env || test "$(stat -c %a .env)" = 600` y `grep -q '^TUI_SSHUTLE_API_TOKEN=' .env` si debía existir. No hagas `cat .env` ni `printenv | grep TOKEN`.
 
-**Inconsistencia a tener en cuenta:** `./daemon.sh start` y `./daemon.sh status` hacen `curl` a `/api/health` **sin** el header `X-Tui-Sshuttle-Token`. Si el token está definido en el contenedor, `/api/health` también exige token (igual que el resto de la API; ver `src/api/server.py` `_check_auth`) y esos scripts pueden decir que la API no responde aunque el contenedor esté Up. En ese caso verificá vos con `api GET /api/health`. No “arregles” el script en un commit ni hagas push.
+`./daemon.sh start` y `./daemon.sh status` hacen `curl` a `/api/health` y, si hay token (`TUI_SSHUTLE_API_TOKEN` en el entorno o, si no está, parseado de `.env` en la raíz, **sin** hacer `source` del archivo), envían el header `X-Tui-Sshuttle-Token`. Un `curl` manual que hagas vos sigue necesitando el header si hay token; si no lo mandás, la API responde `401`.
 
 ### 4.6. Informar privilegios y arrancar el daemon
 
@@ -301,9 +301,9 @@ Si ya hay un `tui_sshutle_daemon` Up, andá a 4.7 (health) y a la prueba; no hag
 ./daemon.sh start
 ```
 
-- **Esperado (sin token, o si el bug del curl no pega):** `Daemon iniciado. API: http://127.0.0.1:18765/api/health`
+- **Esperado:** `Daemon iniciado. API: http://127.0.0.1:18765/api/health`
 - Si sale `Aviso: el contenedor interactivo 'tui_sshutle' está en ejecución`: cerrá la TUI (confirmación) y reintentá.
-- Si sale `Contenedor arrancado pero la API aún no responde`: no asumas que falló el daemon. Seguí 4.7 con y sin token. Revisá `./daemon.sh logs` **sin** filtrar secretos hacia el chat; buscá traceback o bind errors y citá solo lo necesario.
+- Si sale `Contenedor arrancado pero la API aún no responde`: mirá `docker ps` y `./daemon.sh logs` (sin volcar secretos). Causas típicas: el contenedor no llegó a escuchar, el puerto está ocupado, o el token del `.env` no coincide con el del contenedor. El health check de `daemon.sh` ya envía el header si hay token.
 - **Check contenedor:** `docker ps --filter name='^tui_sshutle_daemon$' --format '{{.Names}} {{.Status}}'` → nombre exacto `tui_sshutle_daemon` y estado Up.
 
 ### 4.7. `GET /api/health`
@@ -453,7 +453,7 @@ No instales la extensión. Con el daemon **parado**:
 
 ## 5. Prueba de conexión por la API
 
-Usá los endpoints reales. El `POST` de connect **no espera** a `connected`: responde al instante y el cliente hace polling. En el código actual (`src/api/server.py`) el status HTTP es **200** si se pudo *iniciar* (`ok: true`) y **400** si se rechaza (`ok: false`, p.ej. ya conectado, falta el padre, id inexistente). La docstring de la API menciona 202; no lo exijas: mirá `ok` y después el `status` del túnel.
+Usá los endpoints reales. El `POST` de connect **no espera** a `connected`: responde al instante (**200** si se pudo iniciar, `ok: true`; **400** si se rechaza, `ok: false`, p.ej. ya conectado, falta el padre, id inexistente). El arranque es asíncrono: el cliente hace polling de `GET /api/tunnels` o `GET /api/tunnels/{id}` y mira el `status` del túnel.
 
 Orden: si el túnel tiene `depends_on`, conectá primero el padre y esperá `connected`.
 
@@ -515,7 +515,7 @@ No dejes el túnel conectado “de prueba” si el usuario no quiere: `api POST 
 | `Unreachable`, Permission denied (publickey) | Clave no copiada a `config/ssh/`, `IdentityFile` apunta a `~/.ssh/…` y ese archivo no está en `config/ssh/`, o la pública no está en el remoto | Verificá existencia del IdentityFile en `config/ssh/` (sin leer la privada). Pedí al usuario que instale la pública. `./copy-ssh-config.sh` solo con confirmación |
 | `Unreachable` / sshuttle falla, mención a `python` o intérprete en el remoto | El remoto no tiene **Python 3** (lo usan ansible ping y sshuttle) | `ssh -o BatchMode=yes -F config/ssh/config <destino> 'python3 --version'`. El usuario debe instalar Python 3 **en el servidor**. No lo instales vos en máquinas que no te autorizó |
 | HTTP **401** `token inválido o ausente` | `TUI_SSHUTLE_API_TOKEN` está set en el contenedor y el request no lleva el mismo valor (header `X-Tui-Sshuttle-Token` o `?token=`) | Igualá `.env`, entorno del daemon y preferencia **Token**. Recreá el contenedor si cambió el env (confirmá si hay túneles). No imprimas el token |
-| `./daemon.sh start` dice que la API no responde, pero `docker ps` muestra `tui_sshutle_daemon` Up | El script hace curl a `/api/health` **sin** token; si hay token, health también está protegido | Verificá con `api GET /api/health`. Si 200, el daemon está bien. No lo reinicies en vano |
+| `./daemon.sh start` dice que la API no responde, pero `docker ps` muestra `tui_sshutle_daemon` Up | El contenedor no escucha aún, el puerto no es el esperado, o el token de `.env`/entorno no coincide con el del contenedor | `./daemon.sh status` (ya envía el header si hay token) y `api GET /api/health`. Revisá logs. No reinicies en vano si hay túneles activos |
 | HTTP **423** y mensaje `vault bloqueado` | `password_storage: vault` y el proceso no tiene la maestra en memoria (arranque, lock, o TUI distinta del daemon) | `POST /api/vault/unlock` o botón **Desbloquear** en DAEMON / menú Vault SSH. Advertí otra vez que la maestra no se persiste. No intentes “guardar la maestra en un archivo” |
 | Unlock 403 | Maestra incorrecta | El vault sigue bloqueado. Pedí de nuevo la maestra; no pruebes a ciegas en bucle |
 | Unlock 400 al crear vault | Falta `confirm` / `master_confirm` o no coincide, o maestra vacía | Reenviá master+confirm iguales |
@@ -610,7 +610,7 @@ Al terminar (o al parar por un bloqueo), escribí un reporte corto en su idioma,
    - Dar un `<PROBE_IP>` para terminar la prueba de ruta
    - Completar Preferencias si no se pudieron escribir
 4. **Decisiones que no tomaste** por falta de confirmación (sudo, stop de túneles, borrar plano, sobrescribir config)
-5. **Inconsistencias o límites** que hayas visto (p.ej. `daemon.sh` health sin token) y cómo los sorteaste
+5. **Inconsistencias o límites** que hayas visto y cómo los sorteaste
 
 Si algo no se pudo instalar, decilo al inicio del reporte y no finjas éxito.
 

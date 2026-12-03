@@ -30,7 +30,7 @@ Implementación: stdlib `http.server.ThreadingHTTPServer`
 | GET | `/api/tunnels/{id}` | Un túnel |
 | GET | `/api/tunnels/{id}/traffic` | Historial bytes/s |
 | GET | `/api/tunnels/{id}/log` | Últimas líneas de stdout |
-| POST | `/api/tunnels/{id}/connect` | Inicia conexión (async) |
+| POST | `/api/tunnels/{id}/connect` | Inicia conexión (async). **200** si se encola, **400** si se rechaza |
 | POST | `/api/tunnels/{id}/disconnect` | Termina proceso(s) |
 | POST | `/api/tunnels/{id}/toggle` | Connect ↔ disconnect |
 | POST | `/api/tunnels/connect-all` | Intenta todos |
@@ -172,15 +172,18 @@ la imagen**, reinstalar la extensión y logout en Wayland.
 
 | Código | Cuándo |
 |--------|--------|
-| 200 | OK |
+| 200 | OK, incluido POST de connect/toggle aceptado (el túnel puede seguir en `probing`/`connecting`) |
 | 400 | Connect/disconnect rechazado (dependencia, ya conectado, …), confirm de vault inválido |
 | 401 | Token inválido |
 | 403 | Maestra incorrecta (unlock/rekey) |
 | 404 | Ruta o túnel inexistente |
 | 423 | Vault bloqueado (set/delete password o migrate) |
 
-Los POST de connect **no esperan** a `connected`: responden cuando se encola
-el probe/arranque. El cliente hace polling de `GET /api/tunnels`.
+Los POST de connect **no esperan** a `connected`: responden **200** si se
+pudo iniciar el probe/arranque (`ok: true`) o **400** si se rechaza
+(`ok: false`; p.ej. ya conectado, falta el padre, id inexistente). El
+arranque es asíncrono; el cliente hace polling de `GET /api/tunnels` o
+`GET /api/tunnels/{id}` hasta `connected`, `unreachable` o `error`.
 
 ## CORS
 

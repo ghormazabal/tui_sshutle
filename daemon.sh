@@ -9,15 +9,65 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
 
 SERVICE="tui_sshutle_daemon"
 API_URL="http://${TUI_SSHUTLE_API_HOST:-127.0.0.1}:${TUI_SSHUTLE_API_PORT:-18765}"
 
-if ! command -v docker &>/dev/null; then
-    echo "Error: Docker no está instalado." >&2
-    exit 1
-fi
+# ---------------------------------------------------------------------------
+# Token de API para el health check (start/status).
+# Prioridad: TUI_SSHUTLE_API_TOKEN ya exportado (no vacío) → si no, parseo
+# de .env en la raíz del repo (o TUI_SSHUTLE_ENV_FILE). No se hace source
+# del archivo (no se ejecutan expansiones ni comandos). El valor no se imprime.
+# ---------------------------------------------------------------------------
+
+_tui_trim() {
+    local s="${1-}"
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+tui_load_api_token() {
+    if [ -n "${TUI_SSHUTLE_API_TOKEN:-}" ]; then
+        return 0
+    fi
+    local env_file="${TUI_SSHUTLE_ENV_FILE:-$SCRIPT_DIR/.env}"
+    [ -f "$env_file" ] || return 0
+    local line value
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$''}"
+        line="$(_tui_trim "$line")"
+        [ -z "$line" ] && continue
+        [ "${line:0:1}" = "#" ] && continue
+        if [ "${line#export }" != "$line" ]; then
+            line="$(_tui_trim "${line#export }")"
+        fi
+        case "$line" in
+            TUI_SSHUTLE_API_TOKEN=*)
+                value="${line#TUI_SSHUTLE_API_TOKEN=}"
+                value="$(_tui_trim "$value")"
+                if [ "${#value}" -ge 2 ]; then
+                    if [ "${value:0:1}" = '"' ] && [ "${value: -1}" = '"' ]; then
+                        value="${value:1:${#value}-2}"
+                    elif [ "${value:0:1}" = "'" ] && [ "${value: -1}" = "'" ]; then
+                        value="${value:1:${#value}-2}"
+                    fi
+                fi
+                TUI_SSHUTLE_API_TOKEN="$value"
+                break
+                ;;
+        esac
+    done < "$env_file"
+}
+
+tui_api_curl() {
+    tui_load_api_token
+    if [ -n "${TUI_SSHUTLE_API_TOKEN:-}" ]; then
+        curl -fsS -H "X-Tui-Sshuttle-Token: ${TUI_SSHUTLE_API_TOKEN}" "$@"
+    else
+        curl -fsS "$@"
+    fi
+}
 
 usage() {
     cat <<EOF
@@ -34,7 +84,7 @@ Comandos:
 Variables opcionales:
   TUI_SSHUTLE_API_HOST   (default 127.0.0.1)
   TUI_SSHUTLE_API_PORT   (default 18765)
-  TUI_SSHUTLE_API_TOKEN  (default vacío)
+  TUI_SSHUTLE_API_TOKEN  (default vacío; si falta, se lee de .env)
 EOF
 }
 
@@ -50,8 +100,9 @@ cmd_start() {
     docker compose --profile daemon build --quiet
     docker compose --profile daemon up -d "$SERVICE"
     # Esperar a que la API escuche (la extensión también hace polling).
+    # Si hay token (entorno o .env), el curl lleva X-Tui-Sshuttle-Token.
     for i in $(seq 1 30); do
-        if curl -fsS "${API_URL}/api/health" >/dev/null 2>&1; then
+        if tui_api_curl "${API_URL}/api/health" >/dev/null 2>&1; then
             echo "Daemon iniciado. API: ${API_URL}/api/health"
             echo "Logs: ./daemon.sh logs"
             return 0
@@ -72,7 +123,7 @@ cmd_stop() {
 cmd_status() {
     docker compose --profile daemon ps "$SERVICE" || true
     echo "---"
-    if curl -fsS "${API_URL}/api/health" 2>/dev/null; then
+    if tui_api_curl "${API_URL}/api/health" 2>/dev/null; then
         echo
     else
         echo "API no responde en ${API_URL}/api/health"
@@ -87,13 +138,24 @@ cmd_build() {
     docker compose --profile daemon build
 }
 
-case "${1:-}" in
-    start)   cmd_start ;;
-    stop)    cmd_stop ;;
-    restart) cmd_stop; cmd_start ;;
-    status)  cmd_status ;;
-    logs)    cmd_logs ;;
-    build)   cmd_build ;;
-    -h|--help|help|"") usage; [[ -n "${1:-}" ]] || exit 1 ;;
-    *) echo "Comando desconocido: $1" >&2; usage; exit 1 ;;
-esac
+tui_daemon_main() {
+    cd "$SCRIPT_DIR"
+    if ! command -v docker &>/dev/null; then
+        echo "Error: Docker no está instalado." >&2
+        exit 1
+    fi
+    case "${1:-}" in
+        start)   cmd_start ;;
+        stop)    cmd_stop ;;
+        restart) cmd_stop; cmd_start ;;
+        status)  cmd_status ;;
+        logs)    cmd_logs ;;
+        build)   cmd_build ;;
+        -h|--help|help|"") usage; [[ -n "${1:-}" ]] || exit 1 ;;
+        *) echo "Comando desconocido: $1" >&2; usage; exit 1 ;;
+    esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    tui_daemon_main "$@"
+fi
