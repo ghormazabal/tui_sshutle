@@ -4,11 +4,15 @@ __pycache__/
 *.pyo
 .DS_Store
 
-# Configuración y secretos del operador (nunca publicar)
+# Configuración real y estado del operador (nunca publicar).
+# Las plantillas públicas son config/tunnels.yaml.example y config/ssh.example/.
 config/tunnels.yaml
 config/tunnels.yaml.bak
+config/tunnels.yaml.*
+!config/tunnels.yaml.example
 config/tunnel_usage.json
 config/tunnel_usage.json.bak
+config/**/*.bak
 config/ssh/
 !config/ssh/.gitkeep
 
@@ -17,10 +21,15 @@ config/ssh/
 .env.*
 *.pem
 *.key
+*.p12
+*.ppk
 id_rsa
 id_rsa.*
 id_ed25519
 id_ed25519.*
+authorized_keys
+known_hosts
+known_hosts.old
 
 # Artefactos locales
 *.log
