@@ -9,6 +9,11 @@ import St from 'gi://St';
 import Clutter from 'gi://Clutter';
 
 const TYPES = ['sshuttle', 'reverse', 'both'];
+const AUTH_MODES = [
+    { id: 'key', label: 'key' },
+    { id: 'password', label: 'password' },
+    { id: 'key_password', label: 'key+password' },
+];
 
 function makeEntry(hint, initial) {
     const entry = new St.Entry({
@@ -23,6 +28,16 @@ function makeEntry(hint, initial) {
         entry.clutter_text.grab_key_focus();
         return Clutter.EVENT_STOP;
     });
+    return entry;
+}
+
+function makePasswordEntry(hint) {
+    const entry = makeEntry(hint, '');
+    try {
+        entry.clutter_text.set_password_char('\u2022');
+    } catch (_) {
+        // GNOME 46: Clutter.Text.set_password_char
+    }
     return entry;
 }
 
@@ -79,7 +94,10 @@ export function createEditPanel(client) {
     let hadDepends = false;
     let entries = {};
     let typeButtons = {};
+    let authButtons = {};
     let selectedType = 'sshuttle';
+    let selectedAuth = 'key';
+    let hasPassword = false;
     let squidOn = false;
     let squidBtn = null;
 
@@ -88,6 +106,16 @@ export function createEditPanel(client) {
         for (const [key, btn] of Object.entries(typeButtons))
             btn.style_class = key === t ? 'tss-filter active' : 'tss-filter';
         syncTypeVisibility();
+    }
+
+    function setAuth(mode) {
+        selectedAuth = mode;
+        for (const [key, btn] of Object.entries(authButtons))
+            btn.style_class = key === mode ? 'tss-filter active' : 'tss-filter';
+    }
+
+    function passwordStatusText() {
+        return hasPassword ? 'Hay una contraseña guardada' : 'Sin contraseña';
     }
 
     function syncTypeVisibility() {
@@ -105,6 +133,7 @@ export function createEditPanel(client) {
         form.destroy_all_children();
         entries = {};
         typeButtons = {};
+        authButtons = {};
 
         entries.name = makeEntry('Nombre', tunnel.name || '');
         form.add_child(fieldRow('Nombre', entries.name));
@@ -207,6 +236,34 @@ export function createEditPanel(client) {
         entries.depends_on = makeEntry('id del túnel padre (opcional)', tunnel.depends_on || '');
         form.add_child(fieldRow('depends_on', entries.depends_on));
 
+        const authRow = new St.BoxLayout({ style_class: 'tss-filters', x_expand: true });
+        for (const mode of AUTH_MODES) {
+            const btn = new St.Button({
+                style_class: mode.id === selectedAuth ? 'tss-filter active' : 'tss-filter',
+                child: new St.Label({ text: mode.label }),
+            });
+            btn.connect('clicked', () => setAuth(mode.id));
+            authButtons[mode.id] = btn;
+            authRow.add_child(btn);
+        }
+        form.add_child(fieldRow('Auth SSH', authRow));
+
+        entries.password = makePasswordEntry('Vacío = no cambiar');
+        form.add_child(fieldRow('Contraseña SSH', entries.password));
+        entries.passwordStatus = new St.Label({
+            text: passwordStatusText(),
+            style_class: 'tss-status',
+        });
+        form.add_child(entries.passwordStatus);
+
+        const delPwBtn = new St.Button({
+            style_class: 'tss-log-btn',
+            child: new St.Label({ text: 'Borrar contraseña' }),
+            x_expand: true,
+        });
+        delPwBtn.connect('clicked', () => deletePassword());
+        form.add_child(delPwBtn);
+
         const actions = new St.BoxLayout({ style_class: 'tss-actions', x_expand: true });
         const saveBtn = new St.Button({
             style_class: 'tss-primary-btn',
@@ -255,11 +312,34 @@ export function createEditPanel(client) {
         else if (hadDepends)
             patch.depends_on = null;
 
+        patch.auth_mode = selectedAuth;
+
+        const pwd = entries.password ? (entries.password.get_text() || '') : '';
+
         try {
             const data = await client.updateTunnel(editingId, patch);
+            if (pwd.trim())
+                await client.setPassword(editingId, pwd);
             statusLbl.text = data.message || 'Guardado';
             api.onSaved?.(data.tunnel || null);
             api.hide();
+        } catch (e) {
+            statusLbl.text = String(e.message || e);
+        }
+    }
+
+    async function deletePassword() {
+        if (!editingId)
+            return;
+        statusLbl.text = 'Borrando contraseña…';
+        try {
+            await client.deletePassword(editingId);
+            hasPassword = false;
+            if (entries.password)
+                entries.password.set_text('');
+            if (entries.passwordStatus)
+                entries.passwordStatus.text = passwordStatusText();
+            statusLbl.text = 'Contraseña borrada';
         } catch (e) {
             statusLbl.text = String(e.message || e);
         }
@@ -281,6 +361,7 @@ export function createEditPanel(client) {
             form.destroy_all_children();
             entries = {};
             typeButtons = {};
+            authButtons = {};
             statusLbl.text = '';
             api.onClose?.();
         },
@@ -290,6 +371,8 @@ export function createEditPanel(client) {
             editingId = String(tunnel.id);
             hadDepends = !!tunnel.depends_on;
             selectedType = tunnel.type || 'sshuttle';
+            selectedAuth = tunnel.auth_mode || 'key';
+            hasPassword = !!tunnel.has_password;
             squidOn = !!tunnel.squid;
             root.visible = true;
             title.text = `EDIT · ${tunnel.name || tunnel.id}`;

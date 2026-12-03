@@ -5,10 +5,11 @@ from __future__ import annotations
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
-from textual.widgets import Header, Footer, Static, Input, TextArea, Button, Label, Switch
+from textual.widgets import Header, Footer, Static, Input, TextArea, Button, Label, Switch, Select
 from textual.containers import Vertical, Horizontal, ScrollableContainer
 
 from src.core.config_manager import slugify
+from src.core.password_store import AUTH_MODES, DEFAULT_AUTH_MODE, has_password, normalize_auth_mode
 
 
 class TunnelEditScreen(Screen):
@@ -111,6 +112,16 @@ class TunnelEditScreen(Screen):
         padding: 0 0 1 0;
     }
 
+    #pw-status {
+        color: #888888;
+        margin-bottom: 1;
+    }
+
+    Select {
+        margin-bottom: 1;
+        width: 100%;
+    }
+
     #networks-hint {
         color: #666666;
         margin-bottom: 0;
@@ -124,6 +135,7 @@ class TunnelEditScreen(Screen):
         self._sw_reverse: Switch | None = None
         self._sshuttle_body: Vertical | None = None
         self._reverse_body: Vertical | None = None
+        self._delete_password = False
 
     def compose(self) -> ComposeResult:
         t      = self._tunnel or {}
@@ -148,6 +160,30 @@ class TunnelEditScreen(Screen):
 
                 yield Label("Host remoto SSH (alias o user@host)", classes="field-label")
                 yield Input(value=t.get("remote", ""), placeholder="bastion  o  user@host", id="inp-remote")
+
+                try:
+                    auth_value = normalize_auth_mode(t.get("auth_mode"))
+                except ValueError:
+                    auth_value = DEFAULT_AUTH_MODE
+                pw_saved = has_password(t["id"], t.get("remote")) if t.get("id") else False
+                yield Label("Autenticación SSH", classes="field-label")
+                yield Select(
+                    (
+                        ("Clave (default)", "key"),
+                        ("Contraseña", "password"),
+                        ("Clave + contraseña", "key_password"),
+                    ),
+                    value=auth_value if auth_value in AUTH_MODES else DEFAULT_AUTH_MODE,
+                    allow_blank=False,
+                    id="sel-auth",
+                )
+                yield Label("Contraseña SSH (vacío = no cambiar)", classes="field-label")
+                yield Input(placeholder="••••••••", password=True, id="inp-password")
+                yield Static(
+                    "Hay una contraseña guardada" if pw_saved else "Sin contraseña",
+                    id="pw-status",
+                )
+                yield Button("Borrar contraseña", variant="warning", id="btn-del-password")
 
                 # ── Sección sshuttle ─────────────────────────────────────
                 with Horizontal(classes="section-header"):
@@ -251,6 +287,26 @@ class TunnelEditScreen(Screen):
                 return None
             result["squid"] = self.query_one("#sw-squid", Switch).value
 
+        # Conservar campos WIP / no editados en este formulario.
+        if self._tunnel:
+            for key in ("depends_on", "remote_shell", "python"):
+                val = self._tunnel.get(key)
+                if val:
+                    result[key] = val
+
+        try:
+            auth_mode = normalize_auth_mode(self.query_one("#sel-auth", Select).value)
+        except (ValueError, Exception):
+            auth_mode = DEFAULT_AUTH_MODE
+        if auth_mode != DEFAULT_AUTH_MODE:
+            result["auth_mode"] = auth_mode
+
+        pwd = self.query_one("#inp-password", Input).value
+        if pwd.strip():
+            result["_password"] = pwd
+        if self._delete_password and not pwd.strip():
+            result["_delete_password"] = True
+
         return result
 
     def action_save(self) -> None:
@@ -266,3 +322,10 @@ class TunnelEditScreen(Screen):
             self.action_save()
         elif event.button.id == "btn-cancel":
             self.action_cancel()
+        elif event.button.id == "btn-del-password":
+            self._delete_password = True
+            self.query_one("#inp-password", Input).value = ""
+            try:
+                self.query_one("#pw-status", Static).update("Se borrará al guardar")
+            except Exception:
+                pass

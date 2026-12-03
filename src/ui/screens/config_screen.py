@@ -8,6 +8,7 @@ from textual.screen import Screen
 from textual.widgets import Header, Footer, Static, ListView, ListItem, Label, Input
 
 from src.core.config_manager import get_tunnels, save_tunnels
+from src.core.password_store import delete_password, set_password
 
 
 class ConfigScreen(Screen):
@@ -166,13 +167,17 @@ class ConfigScreen(Screen):
         tunnel = self._selected_tunnel()
         if tunnel is None:
             return
-        tunnels = [t for t in self._tunnels if t["id"] != tunnel["id"]]
+        tid = tunnel["id"]
+        tunnels = [t for t in get_tunnels() if t["id"] != tid]
         save_tunnels(tunnels)
+        delete_password(tid, tunnel.get("remote"))
         self._reload_list()
 
     def _on_edit_done(self, result: dict | None) -> None:
         if result is None:
             return
+        password = result.pop("_password", None)
+        delete_pw = bool(result.pop("_delete_password", False))
         tunnels = get_tunnels()
         # Actualizar o añadir
         existing_ids = [t["id"] for t in tunnels]
@@ -181,6 +186,14 @@ class ConfigScreen(Screen):
         else:
             tunnels.append(result)
         save_tunnels(tunnels)
+        tid = result["id"]
+        try:
+            if password:
+                set_password(tid, password)
+            elif delete_pw:
+                delete_password(tid)
+        except ValueError:
+            pass
         self._reload_list()
 
     def action_go_back(self) -> None:

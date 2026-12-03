@@ -49,6 +49,7 @@ _RE_DISCONNECT = re.compile(r"^/api/tunnels/([^/]+)/disconnect$")
 _RE_TOGGLE = re.compile(r"^/api/tunnels/([^/]+)/toggle$")
 _RE_TRAFFIC = re.compile(r"^/api/tunnels/([^/]+)/traffic$")
 _RE_LOG = re.compile(r"^/api/tunnels/([^/]+)/log$")
+_RE_PASSWORD = re.compile(r"^/api/tunnels/([^/]+)/password$")
 
 
 def _env_host() -> str:
@@ -82,6 +83,12 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args: Any) -> None:
         # Redirige el log ruidoso de BaseHTTPRequestHandler a logging.
+        # Nunca volcar el body de /password (el requestline no lo incluye;
+        # igual no interpolamos el JSON).
+        path = urlparse(self.path).path
+        if path.rstrip("/").endswith("/password"):
+            logger.info("%s - %s %s (body omitido)", self.address_string(), self.command, path)
+            return
         logger.info("%s - %s", self.address_string(), fmt % args)
 
     def _read_json(self) -> dict:
@@ -110,7 +117,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         # CORS: útil para depurar con curl/fetch desde el host.
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Tui-Sshuttle-Token")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
         if extra_headers:
             for key, value in extra_headers.items():
                 self.send_header(key, value)
@@ -173,10 +180,13 @@ class ApiHandler(BaseHTTPRequestHandler):
         if not self._check_auth():
             self._unauthorized()
             return
-        # Consumimos body aunque hoy no usemos campos; deja la puerta abierta
-        # a filtros futuros sin romper clientes que envíen JSON vacío.
-        self._read_json()
+        body = self._read_json()
         path = self._path_only()
+
+        pw_match = _RE_PASSWORD.match(path)
+        if pw_match:
+            self._put_password(unquote(pw_match.group(1)), body)
+            return
 
         if path == "/api/tunnels/connect-all":
             result = TunnelService.connect_all()
@@ -216,14 +226,49 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._send(404, {"ok": False, "error": f"ruta no encontrada: {path}"})
 
     def do_PUT(self) -> None:  # noqa: N802
-        self._update_tunnel()
+        if not self._check_auth():
+            self._unauthorized()
+            return
+        path = self._path_only()
+        pw_match = _RE_PASSWORD.match(path)
+        if pw_match:
+            self._put_password(unquote(pw_match.group(1)), self._read_json())
+            return
+        self._update_tunnel(already_authed=True)
 
     def do_PATCH(self) -> None:  # noqa: N802
         self._update_tunnel()
 
-    def _update_tunnel(self) -> None:
-        """PUT/PATCH /api/tunnels/{id} — actualiza definición en tunnels.yaml."""
+    def do_DELETE(self) -> None:  # noqa: N802
         if not self._check_auth():
+            self._unauthorized()
+            return
+        path = self._path_only()
+        pw_match = _RE_PASSWORD.match(path)
+        if not pw_match:
+            self._send(404, {"ok": False, "error": f"ruta no encontrada: {path}"})
+            return
+        tunnel_id = unquote(pw_match.group(1))
+        ok, status, msg, payload = TunnelService.delete_tunnel_password(tunnel_id)
+        if not ok:
+            self._send(status, {"ok": False, "error": msg, "id": tunnel_id})
+            return
+        self._send(status, {"ok": True, "message": msg, **(payload or {})})
+
+    def _put_password(self, tunnel_id: str, body: dict) -> None:
+        password = body.get("password") if isinstance(body, dict) else None
+        auth_mode = body.get("auth_mode") if isinstance(body, dict) else None
+        ok, status, msg, payload = TunnelService.set_tunnel_password(
+            tunnel_id, password, auth_mode=auth_mode,
+        )
+        if not ok:
+            self._send(status, {"ok": False, "error": msg, "id": tunnel_id})
+            return
+        self._send(status, {"ok": True, "message": msg, **(payload or {})})
+
+    def _update_tunnel(self, *, already_authed: bool = False) -> None:
+        """PUT/PATCH /api/tunnels/{id} — actualiza definición en tunnels.yaml."""
+        if not already_authed and not self._check_auth():
             self._unauthorized()
             return
         path = self._path_only()

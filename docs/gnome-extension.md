@@ -14,8 +14,9 @@ túnel con la extensión. El resto del documento detalla el popup, las
 preferencias, la actualización y el troubleshooting.
 
 Copiar solo las plantillas `.example` **no basta para conectar**: hace
-falta tu clave SSH, un `known_hosts` con la huella del servidor, red
-hasta el bastion o el salto, y Python 3 en el remoto. Eso se detalla en
+falta tu clave SSH (o una contraseña guardada; ver más abajo), un
+`known_hosts` con la huella del servidor, red hasta el bastion o el
+salto, y Python 3 en el remoto. Eso se detalla en
 [Autenticación SSH](#autenticación-ssh) y
 [Requisitos del servidor remoto](#requisitos-del-servidor-remoto).
 El manual no puede darte una cuenta ni acceso de red a un host que no
@@ -94,9 +95,10 @@ Las claves deben quedar en modo `600` y los directorios en `700` (el mismo
 criterio que usa `./copy-ssh-config.sh`).
 
 `config/ssh.example/` **solo ilustra el formato**: no trae claves privadas
-ni `known_hosts`. Sin eso el daemon no puede autenticarse (usa
+ni `known_hosts`. En el default (`auth_mode: key`) el daemon usa
 `BatchMode=yes` y no hay TTY para pedir contraseña ni confirmar la
-huella). Si ya tienes un `~/.ssh` real, úsalo:
+huella. Para password, ver [Autenticación SSH](#autenticación-ssh).
+Si ya tienes un `~/.ssh` real, úsalo:
 
 ```bash
 ./copy-ssh-config.sh
@@ -290,9 +292,9 @@ primero el túnel padre (si no, la API rechaza el connect).
 
 Si el badge se queda en **Error** o **Unreachable**, mira el **Log** del
 panel o `./daemon.sh logs`. Causas habituales: clave o usuario
-incorrectos, `known_hosts` sin la huella del servidor (la sonda usa
-`BatchMode=yes` y no puede preguntar), el remoto sin Python 3, o el
-host inalcanzable (red, firewall o salto). Ver
+incorrectos, `known_hosts` sin la huella del servidor (en modo `key` la
+sonda usa `BatchMode=yes` y no puede preguntar), el remoto sin Python 3,
+o el host inalcanzable (red, firewall o salto). Ver
 [Autenticación SSH](#autenticación-ssh) y
 [Requisitos del servidor remoto](#requisitos-del-servidor-remoto).
 
@@ -302,10 +304,12 @@ La extensión **no crea** túneles nuevos (eso se hace en
 `config/tunnels.yaml` o en la TUI). Sí permite **editar** uno existente:
 
 1. Pulsa **Edit** en la fila. Se abre el formulario a la izquierda.
-2. Cambia nombre, descripción, remote, tipo, redes CIDR, puertos, Squid
-   o `depends_on`. El `id` no se puede cambiar.
-3. **Guardar** envía `PUT /api/tunnels/{id}` y reescribe
-   `config/tunnels.yaml` (deja un `.bak`). La lista se refresca.
+2. Cambia nombre, descripción, remote, tipo, redes CIDR, puertos, Squid,
+   `depends_on` o el modo de autenticación SSH (`key` / `password` /
+   `key+password`). El `id` no se puede cambiar.
+3. **Guardar** envía `PUT /api/tunnels/{id}` (y, si el campo de
+   contraseña no está vacío, `PUT …/password`). Vacío no borra la
+   contraseña guardada. **Borrar contraseña** llama a `DELETE …/password`.
    **Cancelar** o **Cerrar** descartan el formulario.
 
 ### 11. Desinstalar
@@ -354,13 +358,26 @@ tuyos.
 - [ ] El popup muestra **Online**, puedes buscar un túnel, conectarlo
       hasta **Connected**, ver el **Log** y desconectarlo
 - [ ] **Edit** → **Guardar** actualiza ese túnel en `tunnels.yaml`
+- [ ] **Edit** puede elegir auth SSH (`key` / `password` / `key+password`)
+      y guardar o borrar una contraseña (el campo nunca muestra el secreto)
 
 ## Autenticación SSH
 
-El daemon corre **sin TTY**. La sonda de alcanzabilidad (`ansible -m ping`)
-usa `-o BatchMode=yes`: no pide contraseña ni confirma huellas de host.
-sshuttle y `ssh -R` también se lanzan en segundo plano. En la práctica
-solo funciona la autenticación **con clave SSH**.
+El daemon corre **sin TTY**. El default sigue siendo **clave SSH**
+(`auth_mode: key`): la sonda usa `-o BatchMode=yes` y no pide
+contraseña ni confirma huellas de host.
+
+También se puede autenticar con **contraseña** (`password`) o
+**clave y luego contraseña** (`key_password`), editable desde el panel
+GNOME o la TUI. Eso **no** estaba en el daemon publicado hasta ahora:
+hace falta **rebuild de la imagen** y, para la UI, **reinstalar la
+extensión** y cerrar sesión en Wayland.
+
+La contraseña vive en `config/ssh/passwords/<tunnel_id>` (permiso `600`,
+gitignored vía `config/ssh/`). **Nunca** en `tunnels.yaml`. El snapshot
+de la API solo expone `has_password` (bool) y `auth_mode`. El contenedor
+la inyecta con `SSH_ASKPASS` y un archivo `600`; no aparece en argv ni
+en `ps`.
 
 ### Dónde van las claves
 
@@ -406,9 +423,30 @@ continue connecting». Opciones:
 
 ### Contraseñas
 
-No hay prompt de contraseña ni soporte documentado para un archivo de
-passwords. Si el remoto solo acepta password, la conexión no va a
-arrancar con el daemon. Usa una clave en `authorized_keys` del servidor.
+`auth_mode` (no es secreto) va en `tunnels.yaml`:
+
+| Valor | Comportamiento |
+|-------|----------------|
+| `key` (default) | Solo clave; BatchMode=yes como siempre |
+| `password` | ASKPASS; sin BatchMode; no desactiva pubkey si hay ProxyJump en los args |
+| `key_password` | Clave primero, luego contraseña |
+
+El archivo canónico es `config/ssh/passwords/<tunnel_id>`. Compatibilidad:
+si no hay archivo para el `id`, se busca uno cuyo nombre coincida con el
+**alias SSH** de `remote` (la parte después de `@`, o el string entero).
+
+Desde **Edit** del panel: selector de modo, campo enmascarado (vacío = no
+cambiar), texto «Hay una contraseña guardada» / «Sin contraseña», y
+**Borrar contraseña**. La TUI hace lo mismo contra el almacén en el
+mismo proceso (no pasa por la API).
+
+`depends_on` no cambia: el hijo omite la sonda si el padre está
+`connected`, pero hereda el env de contraseña si le corresponde.
+ProxyJump suele ir por clave; el wrapper no pone `PubkeyAuthentication=no`
+si hay `-J` / `ProxyJump` en los args.
+
+Si `auth_mode` es `password` y no hay archivo, el connect falla con un
+error claro (sin filtrar el secreto).
 
 ## Requisitos del servidor remoto
 
@@ -556,12 +594,15 @@ Cada fila muestra:
 **Edit** abre el panel izquierdo (no alarga el menú hacia abajo). Campos:
 nombre, descripción, remote (`alias` o `user@host`), tipo
 (`sshuttle` / `reverse` / `both`), redes CIDR (una por fila, con **×** y
-**+ Añadir red**), puertos local/remoto y Squid (en `reverse`/`both`), y
-`depends_on`. El `id` no se cambia.
+**+ Añadir red**), puertos local/remoto y Squid (en `reverse`/`both`),
+`depends_on`, modo de auth SSH y contraseña enmascarada. El `id` no se
+cambia. El campo de contraseña **nunca** se rellena con el secreto (la
+API no lo da).
 
-**Guardar** hace `PUT /api/tunnels/{id}` y reescribe `config/tunnels.yaml`
-(con `.bak`). **Cancelar**, **Cerrar** o cerrar el popup ocultan el
-formulario y restauran el ancho.
+**Guardar** hace `PUT /api/tunnels/{id}` (y `PUT …/password` si el campo
+tiene texto) y reescribe `config/tunnels.yaml` (con `.bak`). Vacío no
+borra la contraseña. **Borrar contraseña** llama a `DELETE`. **Cancelar**,
+**Cerrar** o cerrar el popup ocultan el formulario y restauran el ancho.
 
 ### DETAIL / LOG
 
@@ -701,7 +742,7 @@ túneles que estuvieran activos. Hazlo cuando no haya ninguno conectado.
 | Badge rojo / «Daemon offline» | `./daemon.sh status` y `curl -sS http://127.0.0.1:18765/api/health`. Si está parado: **Start** o `./daemon.sh start` |
 | Start no levanta el contenedor | Preferencias → **Ruta del proyecto**, o deja que auto-detecte. Mira la línea de estado bajo las acciones |
 | HTTP 401 / token inválido | El daemon tiene token y la extensión no (o no coinciden). Pon el mismo valor en ambos, o deja los dos vacíos. Si solo la extensión tiene token y el daemon no, la API lo ignora y funciona |
-| Unreachable / probe falla | Clave, usuario, `known_hosts` (BatchMode no pregunta), Python 3 en el remoto, o red/salto. Revisa el Log y `./daemon.sh logs` |
+| Unreachable / probe falla | Clave, usuario, `known_hosts` (en modo `key` BatchMode no pregunta), Python 3 en el remoto, o red/salto. Si usas contraseña: `auth_mode` + archivo en `config/ssh/passwords/<id>`. Revisa el Log y `./daemon.sh logs` |
 | Start no puede usar iptables | El contenedor necesita `privileged` y `network_mode: host`. El usuario debe estar en `docker` (relogin) |
 | Extensión no aparece en la barra | `ls ~/.local/share/gnome-shell/extensions/tui-sshutle@local` y `gnome-extensions enable tui-sshutle@local`. Luego recarga el Shell |
 | UI antigua después de un pull | `./reinstall.sh` (o schemas si usas symlink) y recarga el Shell. El JS no se recarga solo en Wayland |
@@ -718,7 +759,7 @@ túneles que estuvieran activos. Hazlo cuando no haya ninguno conectado.
 gnome-extension/tui-sshutle@local/
 ├── metadata.json
 ├── extension.js          # layout edit\|main, timer, Start/Stop, badge
-├── apiClient.js          # Soup → GET/POST/PUT (timeout 5 s)
+├── apiClient.js          # Soup → GET/POST/PUT/DELETE (timeout 5 s)
 ├── daemonControl.js      # resolve path, spawn daemon.sh, waitForApi
 ├── prefs.js              # Adw + Gtk 4 (GNOME 46+)
 ├── stylesheet.css

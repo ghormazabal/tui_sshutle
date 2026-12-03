@@ -16,6 +16,13 @@ from typing import Any
 
 from src.core.config_manager import get_squid_config, get_tunnels, save_tunnels
 from src.core.docker_manager import DockerManager
+from src.core.password_store import (
+    DEFAULT_AUTH_MODE,
+    delete_password,
+    has_password,
+    normalize_auth_mode,
+    set_password,
+)
 from src.core.tunnel_manager import TunnelManager, TunnelStatus
 from src.core.usage_store import get_usage, record_connect, sort_tunnels_by_usage
 
@@ -94,6 +101,10 @@ class TunnelService:
             )
 
             usage = get_usage(tid)
+            try:
+                auth_mode = normalize_auth_mode(tunnel.get("auth_mode"))
+            except ValueError:
+                auth_mode = DEFAULT_AUTH_MODE
             item = {
                 "id": tid,
                 "name": tunnel.get("name", tid),
@@ -105,6 +116,8 @@ class TunnelService:
                 "remote_port": tunnel.get("remote_port"),
                 "squid": bool(tunnel.get("squid")),
                 "depends_on": tunnel.get("depends_on"),
+                "auth_mode": auth_mode,
+                "has_password": has_password(tid, tunnel.get("remote")),
                 "connect_count": usage["connect_count"],
                 "last_used": usage["last_used"],
                 "status": status,
@@ -187,6 +200,10 @@ class TunnelService:
         t_type = tunnel.get("type", "sshuttle")
         needs_sshuttle = t_type in ("sshuttle", "both")
         needs_reverse = t_type in ("reverse", "both")
+        try:
+            auth_mode = normalize_auth_mode(tunnel.get("auth_mode"))
+        except ValueError:
+            auth_mode = DEFAULT_AUTH_MODE
 
         if needs_sshuttle:
             tm.connect(
@@ -194,6 +211,7 @@ class TunnelService:
                 tunnel["remote"],
                 tunnel.get("networks", []),
                 skip_probe=bool(depends_on),
+                auth_mode=auth_mode,
             )
 
         if needs_reverse:
@@ -221,11 +239,16 @@ class TunnelService:
                 tm.mark_error(rev_id, f"[squid] {msg}", tunnel_type="reverse")
                 return
 
+        try:
+            auth_mode = normalize_auth_mode(tunnel.get("auth_mode"))
+        except ValueError:
+            auth_mode = DEFAULT_AUTH_MODE
         tm.connect_reverse(
             rev_id,
             tunnel["remote"],
             tunnel.get("local_port", 3128),
             tunnel.get("remote_port", 3128),
+            auth_mode=auth_mode,
         )
 
     @classmethod
@@ -277,8 +300,9 @@ class TunnelService:
         """Actualiza atributos de un túnel en ``tunnels.yaml``.
 
         Campos editables: name, description, remote, type, networks,
-        local_port, remote_port, squid, depends_on.
+        local_port, remote_port, squid, depends_on, auth_mode.
         El ``id`` no cambia (es la clave estable de la API / depends_on).
+        La contraseña NO va en el YAML.
 
         Returns:
             (ok, mensaje, definición_resultante | None)
@@ -298,6 +322,7 @@ class TunnelService:
         allowed = {
             "name", "description", "remote", "type", "networks",
             "local_port", "remote_port", "squid", "depends_on",
+            "auth_mode",
         }
         unknown = set(patch) - allowed
         if unknown:
@@ -334,6 +359,13 @@ class TunnelService:
                 return False, "sshuttle/both requiere al menos una red en networks", None
             clean["networks"] = networks
 
+        try:
+            auth_mode = normalize_auth_mode(merged.get("auth_mode"))
+        except ValueError as exc:
+            return False, str(exc), None
+        if auth_mode != DEFAULT_AUTH_MODE:
+            clean["auth_mode"] = auth_mode
+
         if t_type in ("reverse", "both"):
             try:
                 clean["local_port"] = int(merged.get("local_port", 3128))
@@ -363,4 +395,71 @@ class TunnelService:
         except OSError as exc:
             return False, f"no se pudo guardar tunnels.yaml: {exc}", None
 
-        return True, f"Túnel '{tunnel_id}' actualizado", clean
+        return True, f"Túnel '{tunnel_id}' actualizado", cls._public_definition(clean)
+
+    @classmethod
+    def _public_definition(cls, tunnel: dict) -> dict[str, Any]:
+        """Definición para API/UI: auth_mode + has_password, sin secreto."""
+        tid = str(tunnel.get("id") or "")
+        try:
+            auth_mode = normalize_auth_mode(tunnel.get("auth_mode"))
+        except ValueError:
+            auth_mode = DEFAULT_AUTH_MODE
+        out = dict(tunnel)
+        out["auth_mode"] = auth_mode
+        out["has_password"] = has_password(tid, tunnel.get("remote")) if tid else False
+        return out
+
+    @classmethod
+    def set_tunnel_password(
+        cls,
+        tunnel_id: str,
+        password: object,
+        auth_mode: object | None = None,
+    ) -> tuple[bool, int, str, dict | None]:
+        """Guarda o borra la contraseña. No devuelve el secreto.
+
+        Returns:
+            (ok, http_status, mensaje, payload | None)
+        """
+        tunnel = cls.find_definition(tunnel_id)
+        if tunnel is None:
+            return False, 404, f"túnel '{tunnel_id}' no encontrado", None
+        try:
+            set_password(tunnel_id, str(password or ""))
+        except ValueError as exc:
+            return False, 400, str(exc), None
+        if auth_mode is not None and str(auth_mode).strip() != "":
+            ok, msg, updated = cls.update_definition(
+                tunnel_id, {"auth_mode": auth_mode},
+            )
+            if not ok:
+                return False, 400, msg, None
+            tunnel = updated or tunnel
+        payload = {
+            "id": tunnel_id,
+            "has_password": has_password(tunnel_id),
+            "auth_mode": (tunnel or {}).get("auth_mode") or DEFAULT_AUTH_MODE,
+        }
+        try:
+            payload["auth_mode"] = normalize_auth_mode(payload["auth_mode"])
+        except ValueError:
+            payload["auth_mode"] = DEFAULT_AUTH_MODE
+        return True, 200, "contraseña actualizada", payload
+
+    @classmethod
+    def delete_tunnel_password(cls, tunnel_id: str) -> tuple[bool, int, str, dict | None]:
+        """Borra el archivo de contraseña. Idempotente si no existe."""
+        tunnel = cls.find_definition(tunnel_id)
+        if tunnel is None:
+            return False, 404, f"túnel '{tunnel_id}' no encontrado", None
+        delete_password(tunnel_id, tunnel.get("remote"))
+        try:
+            auth_mode = normalize_auth_mode(tunnel.get("auth_mode"))
+        except ValueError:
+            auth_mode = DEFAULT_AUTH_MODE
+        return True, 200, "contraseña borrada", {
+            "id": tunnel_id,
+            "has_password": False,
+            "auth_mode": auth_mode,
+        }

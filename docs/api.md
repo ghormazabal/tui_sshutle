@@ -34,6 +34,10 @@ Implementación: stdlib `http.server.ThreadingHTTPServer`
 | POST | `/api/tunnels/connect-all` | Intenta todos |
 | POST | `/api/tunnels/disconnect-all` | Termina todos |
 | PUT / PATCH | `/api/tunnels/{id}` | Actualiza definición en `tunnels.yaml` |
+| PUT / POST | `/api/tunnels/{id}/password` | Guarda contraseña SSH (archivo 600). No devuelve el secreto |
+| DELETE | `/api/tunnels/{id}/password` | Borra el archivo de contraseña |
+
+El logger de la API **no** vuelca el JSON de `/password`.
 
 ### Body de PUT/PATCH
 
@@ -49,9 +53,15 @@ Campos opcionales (solo los enviados se mezclan con la definición actual):
   "local_port": 3128,
   "remote_port": 3128,
   "squid": true,
-  "depends_on": null
+  "depends_on": null,
+  "auth_mode": "key"
 }
 ```
+
+`auth_mode`: `key` (default, clave SSH), `password` (solo contraseña) o
+`key_password` (clave primero, luego contraseña). No es un secreto: vive
+en `tunnels.yaml`. La contraseña **nunca** va en este body ni en el YAML;
+usa el endpoint `/password`.
 
 El `id` no se puede cambiar. `depends_on: null` (o `""`) elimina la dependencia.
 El archivo se reescribe con backup `.bak` y se intenta restaurar el UID/GID
@@ -63,7 +73,29 @@ runtime es `{id}:rev` (campos `reverse_status` / `reverse_traffic_*`).
 La lista `tunnels` de `GET /api/tunnels` viene ordenada por uso:
 `connect_count` descendente, luego `last_used` descendente (sin uso al
 final), luego `name` A-Z. Cada ítem incluye `connect_count` (int ≥ 0) y
-`last_used` (ISO 8601 con zona, o `null`).
+`last_used` (ISO 8601 con zona, o `null`). Cada ítem incluye `auth_mode`
+(`key` \| `password` \| `key_password`) y `has_password` (bool). **Nunca**
+incluye la contraseña.
+
+### Contraseña SSH (`/api/tunnels/{id}/password`)
+
+```json
+PUT /api/tunnels/mi-servidor/password
+{ "password": "…", "auth_mode": "password" }
+```
+
+`auth_mode` es opcional (si viene, se guarda en el YAML). Respuesta 200:
+
+```json
+{ "ok": true, "has_password": true, "auth_mode": "password", "id": "mi-servidor" }
+```
+
+`DELETE` responde `has_password: false`. 404 si el túnel no existe.
+El secreto se escribe en `config/ssh/passwords/<id>` (0600, gitignored),
+no en `tunnels.yaml`. Vacío o solo espacios borra el archivo.
+
+El daemon publicado hasta ahora no tenía estos endpoints: hace falta
+rebuild de la imagen.
 
 ## Ejemplo de snapshot (datos ficticios)
 
@@ -94,7 +126,9 @@ final), luego `name` A-Z. Cada ítem incluye `connect_count` (int ≥ 0) y
       "reverse_traffic_bps": 0,
       "reverse_traffic_history": [],
       "connect_count": 5,
-      "last_used": "2026-12-03T19:10:00+00:00"
+      "last_used": "2026-12-03T19:10:00+00:00",
+      "auth_mode": "key",
+      "has_password": false
     }
   ]
 }

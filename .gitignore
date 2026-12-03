@@ -15,6 +15,7 @@ config/tunnel_usage.json.bak
 config/**/*.bak
 config/ssh/
 !config/ssh/.gitkeep
+# Contraseñas SSH por túnel: config/ssh/passwords/ (un archivo 600 por id).
 
 # Credenciales / entorno local
 .env

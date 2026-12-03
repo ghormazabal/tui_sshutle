@@ -38,6 +38,8 @@ tunnels:
     remote_port: 3128
     squid: true              # ensure Squid antes del reverse
     depends_on: otro-id      # opcional: padre debe estar connected
+    auth_mode: key           # opcional: key (default) | password | key_password
+                             # la contraseña NO va aquí; ver gnome-extension.md
 ```
 
 ### Tipos

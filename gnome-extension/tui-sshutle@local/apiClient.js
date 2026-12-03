@@ -77,7 +77,7 @@ export class ApiClient {
 
     /**
      * Request JSON genérico.
-     * @param {'GET'|'POST'|'PUT'|'PATCH'} method
+     * @param {'GET'|'POST'|'PUT'|'PATCH'|'DELETE'} method
      * @param {string} path  p.ej. '/api/tunnels'
      * @param {object|null} body
      */
@@ -163,5 +163,17 @@ export class ApiClient {
     /** Actualiza definición YAML del túnel (PUT). */
     updateTunnel(id, patch) {
         return this.request('PUT', `/api/tunnels/${encodeURIComponent(id)}`, patch);
+    }
+
+    /** Guarda contraseña SSH. Nunca llega en el snapshot; no rellenar el campo. */
+    setPassword(id, password, authMode) {
+        const body = { password };
+        if (authMode)
+            body.auth_mode = authMode;
+        return this.request('PUT', `/api/tunnels/${encodeURIComponent(id)}/password`, body);
+    }
+
+    deletePassword(id) {
+        return this.request('DELETE', `/api/tunnels/${encodeURIComponent(id)}/password`);
     }
 }

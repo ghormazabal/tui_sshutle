@@ -19,6 +19,8 @@ import time
 from collections import deque
 from typing import Literal
 
+from src.core.password_store import resolve_password_file
+
 # Muestras de historial de tráfico por túnel (segundos)
 _TRAFFIC_HISTORY = 60
 
@@ -72,12 +74,35 @@ class TunnelManager:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _probe_ansible(remote: str) -> tuple[bool, float, str]:
+    def _auth_child_env(
+        tunnel_id: str,
+        remote: str,
+        auth_mode: str,
+    ) -> dict[str, str]:
+        """Env por proceso (no muta os.environ: hay varios túneles a la vez)."""
+        env = os.environ.copy()
+        mode = (auth_mode or "key").strip() or "key"
+        env["TUI_SSHUTLE_TUNNEL_ID"] = tunnel_id
+        env["TUI_SSHUTLE_AUTH_MODE"] = mode
+        path = resolve_password_file(tunnel_id, remote)
+        if path is not None:
+            env["SSH_ASKPASS_PASSWORD_FILE"] = str(path)
+        return env
+
+    @staticmethod
+    def _probe_ansible(
+        remote: str,
+        *,
+        env: dict[str, str] | None = None,
+        batch_mode: bool = True,
+    ) -> tuple[bool, float, str]:
         """Ejecuta 'ansible -m ping' contra el host remoto.
         Retorna (reachable, latency_seconds, motivo_error).
         """
         ssh_config = os.environ.get("SSH_CONFIG_FILE")
-        ssh_args = "-o ConnectTimeout=10 -o BatchMode=yes"
+        ssh_args = "-o ConnectTimeout=10"
+        if batch_mode:
+            ssh_args += " -o BatchMode=yes"
         if ssh_config:
             ssh_args += f" -F {ssh_config}"
 
@@ -93,7 +118,7 @@ class TunnelManager:
         t0 = time.monotonic()
         try:
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=30
+                cmd, capture_output=True, text=True, timeout=30, env=env,
             )
             latency = time.monotonic() - t0
             if result.returncode == 0:
@@ -107,7 +132,41 @@ class TunnelManager:
         except Exception as exc:
             return False, time.monotonic() - t0, str(exc)
 
-    def connect(self, tunnel_id: str, remote: str, networks: list[str], skip_probe: bool = False) -> None:
+    def _missing_password_error(
+        self,
+        tunnel_id: str,
+        remote: str,
+        auth_mode: str,
+        *,
+        lookup_id: str | None = None,
+    ) -> bool:
+        """Si auth_mode=password y no hay archivo, marca error y retorna True."""
+        if (auth_mode or "key") != "password":
+            return False
+        if resolve_password_file(lookup_id or tunnel_id, remote) is not None:
+            return False
+        with self._lock:
+            info = self._tunnels.get(tunnel_id, {
+                "process": None,
+                "output": [],
+            })
+            info["process"] = None
+            info["status"] = "error"
+            info.setdefault("output", []).append(
+                "No hay contraseña guardada para este túnel "
+                "(auth_mode=password). Configúrala desde la TUI o el panel GNOME."
+            )
+            self._tunnels[tunnel_id] = info
+        return True
+
+    def connect(
+        self,
+        tunnel_id: str,
+        remote: str,
+        networks: list[str],
+        skip_probe: bool = False,
+        auth_mode: str = "key",
+    ) -> None:
         """Verifica alcanzabilidad con ansible ping y luego lanza sshuttle.
 
         Si skip_probe=True omite la sonda ansible y lanza directamente
@@ -118,14 +177,22 @@ class TunnelManager:
             if info.get("status") in ("connecting", "connected", "probing"):
                 return
 
+        mode = (auth_mode or "key").strip() or "key"
+        if self._missing_password_error(tunnel_id, remote, mode):
+            return
+
+        child_env = self._auth_child_env(tunnel_id, remote, mode)
+
         if skip_probe:
             with self._lock:
                 self._tunnels[tunnel_id] = {
                     "process": None,
                     "status": "connecting",
-                    "output": [f"[skip-probe] Ruta garantizada por túnel padre — iniciando sshuttle"],
+                    "output": ["[skip-probe] Ruta garantizada por túnel padre — iniciando sshuttle"],
                 }
-            self._launch_sshuttle(tunnel_id, remote, networks)
+            self._launch_sshuttle(
+                tunnel_id, remote, networks, env=child_env,
+            )
             return
 
         with self._lock:
@@ -136,7 +203,11 @@ class TunnelManager:
             }
 
         def _probe_then_connect() -> None:
-            ok, latency, reason = self._probe_ansible(remote)
+            ok, latency, reason = self._probe_ansible(
+                remote,
+                env=child_env,
+                batch_mode=mode not in ("password", "key_password"),
+            )
             with self._lock:
                 if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "probing":
                     return  # cancelado por el usuario
@@ -162,14 +233,22 @@ class TunnelManager:
                 with self._lock:
                     if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "slow":
                         return  # cancelado durante el aviso
-            self._launch_sshuttle(tunnel_id, remote, networks)
+            self._launch_sshuttle(
+                tunnel_id, remote, networks, env=child_env,
+            )
 
         threading.Thread(target=_probe_then_connect, daemon=True).start()
 
-    def _launch_sshuttle(self, tunnel_id: str, remote: str, networks: list[str]) -> None:
+    def _launch_sshuttle(
+        self,
+        tunnel_id: str,
+        remote: str,
+        networks: list[str],
+        env: dict[str, str] | None = None,
+    ) -> None:
         """Lanza el proceso sshuttle real (ya sin probe)."""
         ssh_config = os.environ.get("SSH_CONFIG_FILE")
-        cmd = ["sshuttle", "-r", remote] + networks
+        cmd = ["sshuttle", "-r", remote] + list(networks)
         # ServerAlive: SSH detecta la caída de la conexión en ~30 s y termina,
         # lo que permite que el watchdog reporte el estado correctamente.
         ssh_extra = "-o ServerAliveInterval=10 -o ServerAliveCountMax=3"
@@ -185,6 +264,7 @@ class TunnelManager:
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
+                env=env,
             )
         except Exception as exc:
             with self._lock:
@@ -213,12 +293,20 @@ class TunnelManager:
         remote: str,
         local_port: int = 3128,
         remote_port: int = 3128,
+        auth_mode: str = "key",
     ) -> None:
         """Verifica alcanzabilidad y lanza un túnel SSH inverso."""
         with self._lock:
             info = self._tunnels.get(tunnel_id, {})
             if info.get("status") in ("connecting", "connected", "probing"):
                 return
+
+        mode = (auth_mode or "key").strip() or "key"
+        logical_id = tunnel_id[:-4] if tunnel_id.endswith(":rev") else tunnel_id
+        if self._missing_password_error(tunnel_id, remote, mode, lookup_id=logical_id):
+            return
+
+        child_env = self._auth_child_env(logical_id, remote, mode)
 
         with self._lock:
             self._tunnels[tunnel_id] = {
@@ -229,7 +317,11 @@ class TunnelManager:
             }
 
         def _probe_then_reverse() -> None:
-            ok, latency, reason = self._probe_ansible(remote)
+            ok, latency, reason = self._probe_ansible(
+                remote,
+                env=child_env,
+                batch_mode=mode not in ("password", "key_password"),
+            )
             with self._lock:
                 if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "probing":
                     return
@@ -254,7 +346,9 @@ class TunnelManager:
                 with self._lock:
                     if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "slow":
                         return
-            self._launch_reverse_ssh(tunnel_id, remote, local_port, remote_port)
+            self._launch_reverse_ssh(
+                tunnel_id, remote, local_port, remote_port, env=child_env,
+            )
 
         threading.Thread(target=_probe_then_reverse, daemon=True).start()
 
@@ -264,6 +358,7 @@ class TunnelManager:
         remote: str,
         local_port: int = 3128,
         remote_port: int = 3128,
+        env: dict[str, str] | None = None,
     ) -> None:
         """Lanza el proceso ssh -R real (ya sin probe)."""
         ssh_config = os.environ.get("SSH_CONFIG_FILE")
@@ -285,6 +380,7 @@ class TunnelManager:
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
+                env=env,
             )
         except Exception as exc:
             with self._lock:

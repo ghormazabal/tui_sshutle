@@ -46,7 +46,45 @@ if [ -d /root/.ssh ]; then
     # Crear known_hosts escribible si no existe aún
     touch /tmp/ssh_copy/known_hosts && chmod 600 /tmp/ssh_copy/known_hosts
 
+    # Snapshot de passwords/ al arranque (el find de arriba no copia directorios).
+    # Fuente canónica persistente: /app/config/ssh/passwords (bind mount rw).
+    # /tmp/ssh_copy es solo la copia de start; archivos nuevos se leen del bind.
+    for src in /root/.ssh/passwords /app/config/ssh/passwords; do
+        if [ -d "$src" ]; then
+            mkdir -p /tmp/ssh_copy/passwords
+            cp -a "$src"/. /tmp/ssh_copy/passwords/ 2>/dev/null || true
+            chmod 700 /tmp/ssh_copy/passwords
+            find /tmp/ssh_copy/passwords -type f -exec chmod 600 {} \;
+            break
+        fi
+    done
+
     export SSH_CONFIG_FILE=/tmp/ssh_copy/config
 fi
+
+# Wrapper ASKPASS: el daemon no tiene TTY. Un Host con password quedaría
+# unreachable con BatchMode=yes. Se instala siempre: las contraseñas pueden
+# crearse en el bind mount después del start.
+mkdir -p /tmp/ssh_wrapper
+if [ -f /app/scripts/ssh-askpass.sh ]; then
+    cp /app/scripts/ssh-askpass.sh /tmp/ssh_wrapper/askpass
+else
+    cat > /tmp/ssh_wrapper/askpass << 'EOF'
+#!/bin/sh
+cat "${SSH_ASKPASS_PASSWORD_FILE:?}"
+EOF
+fi
+if [ -f /app/scripts/ssh-wrapper.sh ]; then
+    cp /app/scripts/ssh-wrapper.sh /tmp/ssh_wrapper/ssh
+else
+    cat > /tmp/ssh_wrapper/ssh << 'EOF'
+#!/bin/bash
+exec /usr/bin/ssh "$@"
+EOF
+fi
+chmod 700 /tmp/ssh_wrapper/askpass /tmp/ssh_wrapper/ssh
+export PATH="/tmp/ssh_wrapper:${PATH}"
+export SSH_EXECUTABLE=/tmp/ssh_wrapper/ssh
+export ANSIBLE_SSH_EXECUTABLE=/tmp/ssh_wrapper/ssh
 
 exec python -m src.main "$@"
