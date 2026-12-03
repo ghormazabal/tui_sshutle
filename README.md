@@ -28,10 +28,16 @@ Documentación detallada: [`docs/`](docs/README.md).
 
 | Requisito | Detalle |
 |-----------|---------|
-| Docker >= 24 | Con `docker compose` (plugin) |
-| Acceso a `~/.ssh` | Claves y configuración SSH del usuario |
-| `network_mode: host` | El contenedor necesita modificar el stack de red del host |
-| `privileged: true` | sshuttle necesita manipular reglas de iptables |
+| Docker >= 24 | Con `docker compose` (plugin). Tu usuario debe estar en el grupo `docker` (hace falta cerrar sesión después de añadirlo) |
+| Puerto `127.0.0.1:18765` libre | API del daemon (red del host) |
+| Acceso a `~/.ssh` | Claves, `config` y `known_hosts` del usuario (cópialos con `./copy-ssh-config.sh`) |
+| `network_mode: host` y `privileged: true` | El contenedor modifica iptables y el enrutamiento del host; no hace falta instalar sshuttle ni Python en el host |
+| En el servidor remoto | Cuenta SSH con tu clave pública y **Python 3** (lo usan la sonda ansible y sshuttle) |
+
+El detalle de claves, `known_hosts` y el remoto está en el manual de la
+extensión: [docs/gnome-extension.md](docs/gnome-extension.md)
+([Autenticación SSH](docs/gnome-extension.md#autenticación-ssh) y
+[Requisitos del servidor remoto](docs/gnome-extension.md#requisitos-del-servidor-remoto)).
 
 ## Estructura del proyecto
 

@@ -13,15 +13,33 @@ Esta sección lleva a alguien desde un Ubuntu/GNOME vacío hasta conectar un
 túnel con la extensión. El resto del documento detalla el popup, las
 preferencias, la actualización y el troubleshooting.
 
+Copiar solo las plantillas `.example` **no basta para conectar**: hace
+falta tu clave SSH, un `known_hosts` con la huella del servidor, red
+hasta el bastion o el salto, y Python 3 en el remoto. Eso se detalla en
+[Autenticación SSH](#autenticación-ssh) y
+[Requisitos del servidor remoto](#requisitos-del-servidor-remoto).
+El manual no puede darte una cuenta ni acceso de red a un host que no
+controles.
+
 ### 1. Prerrequisitos
 
 Necesitas:
 
 - Ubuntu con **GNOME Shell 46, 47 u 48** (Wayland es lo habitual en 24.04)
 - **Docker** y el plugin **Docker Compose**, y tu usuario en el grupo `docker`
-- **git** y **curl** (para clonar y comprobar la API)
+- Permiso para levantar un contenedor con `privileged: true` y
+  `network_mode: host` (sshuttle modifica iptables y el enrutamiento
+  **del host**; no hace falta que ejecutes `sudo iptables` a mano)
+- **git**, **curl** y `glib-compile-schemas` (paquete `libglib2.0-bin` en
+  Ubuntu, lo usa el instalador de la extensión)
+- El puerto **18765** libre en `127.0.0.1` (es el de la API; el contenedor
+  se llama `tui_sshutle_daemon` y usa la red del host)
 
-Comprueba las versiones:
+No instales `sshuttle` ni las dependencias Python en el host: van dentro
+de la imagen Docker. El remoto sí necesita Python 3 (ver
+[Requisitos del servidor remoto](#requisitos-del-servidor-remoto)).
+
+Comprueba las versiones y el puerto:
 
 ```bash
 gnome-shell --version
@@ -29,11 +47,14 @@ docker --version
 docker compose version
 git --version
 curl --version | head -n 1
+command -v glib-compile-schemas
 groups
+ss -ltn | grep 18765 || echo "puerto 18765 libre"
 ```
 
 Deberías ver una línea `GNOME Shell 46.x` (o 47/48), `docker compose`
-respondiendo sin error, y `docker` en la salida de `groups`.
+respondiendo sin error, `docker` en la salida de `groups`, y el puerto
+libre (sin `LISTEN` en 18765).
 
 Si tu usuario no está en el grupo `docker`:
 
@@ -42,7 +63,8 @@ sudo usermod -aG docker "$USER"
 ```
 
 Cierra sesión y vuelve a entrar (o `newgrp docker`) y verifica con
-`docker info` que no pide `sudo`.
+`docker info` que no pide `sudo`. Sin ese relogin, `./daemon.sh start`
+falla aunque el grupo ya figure en `/etc/group`.
 
 ### 2. Clonar el repo
 
@@ -71,14 +93,20 @@ find config/ssh -type f -exec chmod 600 {} \;
 Las claves deben quedar en modo `600` y los directorios en `700` (el mismo
 criterio que usa `./copy-ssh-config.sh`).
 
-Si ya tienes un `~/.ssh` real y quieres usarlo en lugar del ejemplo:
+`config/ssh.example/` **solo ilustra el formato**: no trae claves privadas
+ni `known_hosts`. Sin eso el daemon no puede autenticarse (usa
+`BatchMode=yes` y no hay TTY para pedir contraseña ni confirmar la
+huella). Si ya tienes un `~/.ssh` real, úsalo:
 
 ```bash
 ./copy-ssh-config.sh
 ```
 
-Ese script copia `~/.ssh` a `config/ssh/` resolviendo symlinks y aplica
-esos permisos. Revisa el resultado antes de continuar.
+Ese script copia `~/.ssh` a `config/ssh/` (incluye claves, `config`,
+`config.d/` y `known_hosts` si existen), resuelve symlinks y aplica esos
+permisos. Revisa el resultado antes de continuar. Si partes solo del
+ejemplo, copia a `config/ssh/` tu clave privada y un `known_hosts` con
+el host de destino (detalle en [Autenticación SSH](#autenticación-ssh)).
 
 Edita `config/tunnels.yaml` y deja al menos un túnel con datos **tuyos**
 (el ejemplo es solo una plantilla). Campos mínimos para un túnel
@@ -96,9 +124,13 @@ tunnels:
 ```
 
 `remote` tiene que resolver con tu `config/ssh/config` (un `Host` o un
-`user@host`). Ajusta `IdentityFile` y el host en `config/ssh/` para que
-apunten a una clave y un destino reales. En `reverse` o `both` hacen falta
-además `local_port`, `remote_port` y, si corresponde, `squid: true`.
+`user@host`). En el ejemplo, `IdentityFile ~/.ssh/id_ed25519` apunta al
+archivo `config/ssh/id_ed25519` del host, porque el contenedor monta
+`config/ssh/` en `/root/.ssh`. Coloca ahí la clave real (o cambia la
+ruta). En `reverse` o `both` hacen falta además `local_port`,
+`remote_port` y, si corresponde, `squid: true`. Si el túnel depende de
+otro (`depends_on`) o usa un salto (`ProxyJump`), mira
+[Requisitos del servidor remoto](#requisitos-del-servidor-remoto).
 Detalle de todos los campos: [configuration.md](configuration.md).
 
 ### 4. Token de la API (opcional)
@@ -114,8 +146,23 @@ chmod 600 .env
 ```
 
 También puedes exportarla en la shell (`export TUI_SSHUTLE_API_TOKEN=…`)
-antes de `./daemon.sh start`. Si defines un token, tendrás que ponerlo
-igual en las preferencias de la extensión y en el header de `curl`.
+antes de `./daemon.sh start`. El archivo `.env` lo lee Compose para el
+contenedor; **no** queda exportado en tu shell. Para el `curl` de más
+abajo, usa el mismo valor a mano o carga el archivo
+(`set -a && source .env && set +a`).
+
+El token es **opcional**. Lo que importa es que extensión y daemon
+coincidan:
+
+| Daemon (`TUI_SSHUTLE_API_TOKEN`) | Extensión (preferencia Token) | Resultado |
+|----------------------------------|-------------------------------|-----------|
+| Vacío | Vacío | API abierta en localhost; es el default |
+| Vacío | Cualquier valor | Funciona: el daemon no exige token y el header de más se ignora |
+| Definido | El mismo valor | Funciona (header `X-Tui-Sshuttle-Token`) |
+| Definido | Vacío o distinto | `401`; el popup se ve **Offline** |
+
+Si defines un token, ponlo igual en Preferencias y, si usas `curl`, en el
+header.
 
 ### 5. Levantar el daemon y comprobar la API
 
@@ -130,9 +177,15 @@ Daemon iniciado. API: http://127.0.0.1:18765/api/health
 Logs: ./daemon.sh logs
 ```
 
-El script construye la imagen si hace falta, levanta el contenedor
-`tui_sshutle_daemon` y espera hasta 30 s a que responda
-`GET /api/health`. Comprueba tú mismo:
+El script construye la imagen si hace falta (`docker compose --profile daemon build`),
+levanta el contenedor `tui_sshutle_daemon` (`privileged` y red del host)
+y espera hasta 30 s a que responda `GET /api/health`. La **primera** vez
+baja la imagen base y las dependencias: necesita Internet y puede tardar
+varios minutos. El puerto `127.0.0.1:18765` tiene que estar libre; si ya
+hay otro proceso (u otra copia del daemon) el arranque falla o el health
+no responde.
+
+Comprueba tú mismo:
 
 ```bash
 curl -sS http://127.0.0.1:18765/api/health
@@ -232,8 +285,16 @@ sesión.
 5. Vuelve a pulsar el badge (**Connected**) para desconectar. El estado
    vuelve a **Offline**.
 
-Si el badge se queda en **Error** o **Unreachable**, mira el Log del
-panel o `./daemon.sh logs` (SSH, sonda o redes).
+Antes de pulsar el badge, si el túnel tiene `depends_on`, conecta
+primero el túnel padre (si no, la API rechaza el connect).
+
+Si el badge se queda en **Error** o **Unreachable**, mira el **Log** del
+panel o `./daemon.sh logs`. Causas habituales: clave o usuario
+incorrectos, `known_hosts` sin la huella del servidor (la sonda usa
+`BatchMode=yes` y no puede preguntar), el remoto sin Python 3, o el
+host inalcanzable (red, firewall o salto). Ver
+[Autenticación SSH](#autenticación-ssh) y
+[Requisitos del servidor remoto](#requisitos-del-servidor-remoto).
 
 ### 10. Editar un túnel desde el panel
 
@@ -276,18 +337,129 @@ tuyos.
 
 ### Checklist de verificación
 
-- [ ] `gnome-shell --version` es 46, 47 u 48, y `groups` incluye `docker`
+- [ ] `gnome-shell --version` es 46, 47 u 48, `groups` incluye `docker`
+      (tras relogin) y `127.0.0.1:18765` estaba libre antes del start
 - [ ] Existen `config/tunnels.yaml` y `config/ssh/` (gitignored), con un
-      túnel y un `remote` reales, y permisos `700`/`600` en `config/ssh/`
+      túnel y un `remote` reales, permisos `700`/`600`, **clave privada**
+      y `known_hosts` con el destino (no basta copiar solo el `.example`)
+- [ ] El servidor remoto tiene Python 3 y tu usuario/clave autorizados,
+      y hay ruta de red (o `ProxyJump` / túnel padre ya conectado)
 - [ ] `./daemon.sh start` termina con «Daemon iniciado» y
       `curl -sS http://127.0.0.1:18765/api/health` devuelve `"ok": true`
 - [ ] `tui-sshutle@local` está habilitada y, tras cerrar sesión en
       Wayland, el icono aparece en la barra
-- [ ] Preferencias: URL `http://127.0.0.1:18765`, token alineado (o vacío)
-      y ruta del proyecto apuntando al clone
+- [ ] Preferencias: URL `http://127.0.0.1:18765`, token alineado con el
+      daemon (ambos vacíos, o el mismo valor) y **Ruta del proyecto**
+      apuntando al clone (hace falta para Start/Stop)
 - [ ] El popup muestra **Online**, puedes buscar un túnel, conectarlo
       hasta **Connected**, ver el **Log** y desconectarlo
 - [ ] **Edit** → **Guardar** actualiza ese túnel en `tunnels.yaml`
+
+## Autenticación SSH
+
+El daemon corre **sin TTY**. La sonda de alcanzabilidad (`ansible -m ping`)
+usa `-o BatchMode=yes`: no pide contraseña ni confirma huellas de host.
+sshuttle y `ssh -R` también se lanzan en segundo plano. En la práctica
+solo funciona la autenticación **con clave SSH**.
+
+### Dónde van las claves
+
+El contenedor monta `config/ssh/` en `/root/.ssh` **en solo lectura**.
+Al arrancar, `entrypoint.sh` las copia a `/tmp/ssh_copy`, pone dueño
+`root` y permisos `700`/`600` (SSH rechaza el mount crudo si el UID no
+es el de root), reescribe los `Include config.d/` a rutas absolutas y
+deja un `known_hosts` escribible (el mount `:ro` no permite añadir
+huellas nuevas sobre el archivo del host).
+
+`./copy-ssh-config.sh` es el camino recomendado: copia tu `~/.ssh` al
+proyecto (claves, `config`, `config.d/`, `known_hosts`), resuelve
+symlinks y aplica esos permisos. `config/ssh/` está en `.gitignore`.
+
+Un `IdentityFile ~/.ssh/id_ed25519` en el config se resuelve, dentro del
+contenedor, a `/root/.ssh/id_ed25519`, o sea el archivo
+`config/ssh/id_ed25519` en el host. El nombre y la ruta tienen que
+existir ahí.
+
+El formato de `config` y `config.d/` es el de OpenSSH (`Host`,
+`HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`,
+`Include config.d/*`). Mira `config/ssh.example/` (son placeholders).
+
+### `known_hosts`
+
+Sin la huella del servidor, con `BatchMode=yes` la sonda falla
+(`Unreachable`) porque no puede preguntar «Are you sure you want to
+continue connecting». Opciones:
+
+- Usar `./copy-ssh-config.sh` si tu `~/.ssh/known_hosts` ya tiene ese host
+  (también los hops de un `ProxyJump`)
+- Añadir la huella a `config/ssh/known_hosts`, por ejemplo:
+
+  ```bash
+  ssh-keyscan -H bastion.example.com >> config/ssh/known_hosts
+  chmod 600 config/ssh/known_hosts
+  ```
+
+  (`bastion.example.com` es un placeholder; usa tu host)
+- O, en el `Host` de tu config SSH, `StrictHostKeyChecking accept-new`
+  para aceptar huellas **nuevas** sin preguntar (sigue fallando si la
+  huella cambió). Es menos estricto que fijar `known_hosts` a mano
+
+### Contraseñas
+
+No hay prompt de contraseña ni soporte documentado para un archivo de
+passwords. Si el remoto solo acepta password, la conexión no va a
+arrancar con el daemon. Usa una clave en `authorized_keys` del servidor.
+
+## Requisitos del servidor remoto
+
+Para que un túnel `sshuttle` (o la sonda previa) llegue a **Connected**
+hace falta todo esto, además de la clave:
+
+- Ruta de red desde tu máquina al `HostName` (o al primer salto). El
+  manual no puede resolver un bastion inalcanzable, un VPN previa o un
+  firewall
+- `sshd` en el remoto, una cuenta y tu **clave pública** en
+  `authorized_keys`
+- **Python 3** instalado en el remoto. Lo usan tanto `ansible ping`
+  (`ansible_python_interpreter: auto_silent`) como el helper que
+  sshuttle copia al servidor. Si no hay intérprete, verás
+  **Unreachable** o **Error** en el Log. No hace falta instalar
+  sshuttle en el remoto
+- Las subredes de `networks` deben ser las que quieres enrutar, no el
+  propio host SSH (salvo que lo hayas pensado así)
+
+### Saltos y túneles padre
+
+Hay dos mecanismos distintos:
+
+- **`ProxyJump`** (u otro salto) se configura en `config/ssh/config`, no
+  en `tunnels.yaml`. La clave y el `known_hosts` tienen que cubrir
+  **todos** los hops
+- **`depends_on`** en `tunnels.yaml` declara un túnel padre (por
+  ejemplo uno que ya abre la ruta a otra red). La API rechaza el connect
+  del hijo si el padre no está `connected`. Cuando el padre está arriba,
+  el hijo omite la sonda ansible (`skip_probe`) y lanza sshuttle
+  directo
+
+### Squid, DNS y el socket de Docker
+
+En túneles `reverse` o `both` con `squid: true`, el daemon crea o
+arranca el contenedor Squid en el **host** (imagen `ubuntu/squid` por
+defecto) antes del `ssh -R`. Por eso `docker-compose.yaml` monta
+`/var/run/docker.sock`. Un túnel solo `sshuttle` no usa Squid, pero el
+socket igual va montado.
+
+El campo opcional `squid.dns` en `tunnels.yaml` se pasa como DNS del
+contenedor Squid. Si lo dejas vacío, Docker usa su default.
+
+### Privilegio del contenedor
+
+`tui_sshutle_daemon` corre con `network_mode: host` y `privileged: true`
+para que sshuttle instale reglas de iptables y rutas en el host. El
+usuario del host no ejecuta `sudo` para eso, pero Docker tiene que
+permitir contenedores privilegiados. Es un riesgo aceptado del diseño
+(ver [security.md](security.md)): úsalo solo en una máquina de
+confianza.
 
 ## Requisitos
 
@@ -528,7 +700,9 @@ túneles que estuvieran activos. Hazlo cuando no haya ninguno conectado.
 |---------|--------------|
 | Badge rojo / «Daemon offline» | `./daemon.sh status` y `curl -sS http://127.0.0.1:18765/api/health`. Si está parado: **Start** o `./daemon.sh start` |
 | Start no levanta el contenedor | Preferencias → **Ruta del proyecto**, o deja que auto-detecte. Mira la línea de estado bajo las acciones |
-| HTTP 401 / token inválido | Alinea el token de Preferencias con `TUI_SSHUTLE_API_TOKEN` del daemon. Si el daemon no usa token, deja la preferencia vacía |
+| HTTP 401 / token inválido | El daemon tiene token y la extensión no (o no coinciden). Pon el mismo valor en ambos, o deja los dos vacíos. Si solo la extensión tiene token y el daemon no, la API lo ignora y funciona |
+| Unreachable / probe falla | Clave, usuario, `known_hosts` (BatchMode no pregunta), Python 3 en el remoto, o red/salto. Revisa el Log y `./daemon.sh logs` |
+| Start no puede usar iptables | El contenedor necesita `privileged` y `network_mode: host`. El usuario debe estar en `docker` (relogin) |
 | Extensión no aparece en la barra | `ls ~/.local/share/gnome-shell/extensions/tui-sshutle@local` y `gnome-extensions enable tui-sshutle@local`. Luego recarga el Shell |
 | UI antigua después de un pull | `./reinstall.sh` (o schemas si usas symlink) y recarga el Shell. El JS no se recarga solo en Wayland |
 | La lista no cambia de orden | El orden lo decide el daemon. Reconstruye/reinicia el contenedor cuando no haya túneles activos |
