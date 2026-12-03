@@ -3,6 +3,7 @@
 Gestiona conexiones [sshuttle](https://github.com/sshuttle/sshuttle) y túneles SSH inversos desde un contenedor Docker privilegiado. Puedes usarlo como **TUI** en terminal o como **daemon + extensión GNOME** (botón en la barra, panel con estado, botones y sparklines), sin abrir una shell cada vez.
 
 Documentación detallada: [`docs/`](docs/README.md).
+Instalación asistida por agente IA: [forIA_agent.md](forIA_agent.md).
 
 ## Características
 
