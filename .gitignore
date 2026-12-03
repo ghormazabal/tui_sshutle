@@ -16,6 +16,8 @@ config/**/*.bak
 config/ssh/
 !config/ssh/.gitkeep
 # Contraseñas SSH por túnel: config/ssh/passwords/ (un archivo 600 por id).
+# Vault cifrado (AES-GCM); gitignored también vía config/ssh/.
+config/ssh/passwords.vault
 
 # Credenciales / entorno local
 .env

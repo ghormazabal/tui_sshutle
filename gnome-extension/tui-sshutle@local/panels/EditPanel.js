@@ -100,6 +100,9 @@ export function createEditPanel(client) {
     let hasPassword = false;
     let squidOn = false;
     let squidBtn = null;
+    let vaultState = { storage: 'plain', exists: false, unlocked: false, locked: false };
+    let selectedStorage = 'plain';
+    let storageButtons = {};
 
     function setType(t) {
         selectedType = t;
@@ -115,7 +118,18 @@ export function createEditPanel(client) {
     }
 
     function passwordStatusText() {
+        const vaultLocked = !!(vaultState && vaultState.storage === 'vault' && !vaultState.unlocked);
+        if (vaultLocked || hasPassword === null)
+            return 'Vault bloqueado — desbloqueá en DAEMON antes de guardar';
         return hasPassword ? 'Hay una contraseña guardada' : 'Sin contraseña';
+    }
+
+    function setStorage(mode) {
+        selectedStorage = mode === 'vault' ? 'vault' : 'plain';
+        for (const [key, btn] of Object.entries(storageButtons))
+            btn.style_class = key === selectedStorage ? 'tss-filter active' : 'tss-filter';
+        if (entries.storageWarn)
+            entries.storageWarn.visible = selectedStorage === 'vault';
     }
 
     function syncTypeVisibility() {
@@ -134,6 +148,7 @@ export function createEditPanel(client) {
         entries = {};
         typeButtons = {};
         authButtons = {};
+        storageButtons = {};
 
         entries.name = makeEntry('Nombre', tunnel.name || '');
         form.add_child(fieldRow('Nombre', entries.name));
@@ -248,6 +263,28 @@ export function createEditPanel(client) {
         }
         form.add_child(fieldRow('Auth SSH', authRow));
 
+        const storageRow = new St.BoxLayout({ style_class: 'tss-filters', x_expand: true });
+        storageButtons = {};
+        for (const opt of [
+            { id: 'plain', label: 'plano' },
+            { id: 'vault', label: 'vault' },
+        ]) {
+            const btn = new St.Button({
+                style_class: opt.id === selectedStorage ? 'tss-filter active' : 'tss-filter',
+                child: new St.Label({ text: opt.label }),
+            });
+            btn.connect('clicked', () => setStorage(opt.id));
+            storageButtons[opt.id] = btn;
+            storageRow.add_child(btn);
+        }
+        form.add_child(fieldRow('Almacén de contraseña', storageRow));
+        entries.storageWarn = new St.Label({
+            text: 'Vault: cada arranque del daemon hay que ingresar la maestra en DAEMON. La extensión NO la guarda.',
+            style_class: 'tss-status',
+        });
+        entries.storageWarn.visible = selectedStorage === 'vault';
+        form.add_child(entries.storageWarn);
+
         entries.password = makePasswordEntry('Vacío = no cambiar');
         form.add_child(fieldRow('Contraseña SSH', entries.password));
         entries.passwordStatus = new St.Label({
@@ -315,8 +352,16 @@ export function createEditPanel(client) {
         patch.auth_mode = selectedAuth;
 
         const pwd = entries.password ? (entries.password.get_text() || '') : '';
+        const vaultLocked = selectedStorage === 'vault' && !(vaultState && vaultState.unlocked);
+
+        if (pwd.trim() && vaultLocked) {
+            statusLbl.text = 'Vault bloqueado: desbloqueá en DAEMON antes de guardar la contraseña.';
+            return;
+        }
 
         try {
+            if (pwd.trim() && selectedStorage !== ((vaultState && vaultState.storage) || 'plain'))
+                await client.setPasswordStorage(selectedStorage);
             const data = await client.updateTunnel(editingId, patch);
             if (pwd.trim())
                 await client.setPassword(editingId, pwd);
@@ -349,6 +394,13 @@ export function createEditPanel(client) {
         root,
         onSaved: null,
         onClose: null,
+        setVaultStatus(st) {
+            vaultState = st || { storage: 'plain', exists: false, unlocked: false, locked: false };
+            if (!api.isOpen())
+                selectedStorage = vaultState.storage === 'vault' ? 'vault' : 'plain';
+            if (entries.passwordStatus)
+                entries.passwordStatus.text = passwordStatusText();
+        },
         isOpen() {
             return root.visible;
         },
@@ -362,6 +414,7 @@ export function createEditPanel(client) {
             entries = {};
             typeButtons = {};
             authButtons = {};
+            storageButtons = {};
             statusLbl.text = '';
             api.onClose?.();
         },
@@ -372,7 +425,8 @@ export function createEditPanel(client) {
             hadDepends = !!tunnel.depends_on;
             selectedType = tunnel.type || 'sshuttle';
             selectedAuth = tunnel.auth_mode || 'key';
-            hasPassword = !!tunnel.has_password;
+            hasPassword = tunnel.has_password === null ? null : !!tunnel.has_password;
+            selectedStorage = (vaultState && vaultState.storage) === 'vault' ? 'vault' : 'plain';
             squidOn = !!tunnel.squid;
             root.visible = true;
             title.text = `EDIT · ${tunnel.name || tunnel.id}`;

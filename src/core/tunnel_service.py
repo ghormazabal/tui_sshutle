@@ -16,12 +16,13 @@ from typing import Any
 
 from src.core.config_manager import get_squid_config, get_tunnels, save_tunnels
 from src.core.docker_manager import DockerManager
-from src.core.password_store import (
-    DEFAULT_AUTH_MODE,
+from src.core.password_store import DEFAULT_AUTH_MODE, normalize_auth_mode
+from src.core.secret_store import (
+    VaultLockedError,
     delete_password,
     has_password,
-    normalize_auth_mode,
     set_password,
+    vault_status,
 )
 from src.core.tunnel_manager import TunnelManager, TunnelStatus
 from src.core.usage_store import get_usage, record_connect, sort_tunnels_by_usage
@@ -72,6 +73,7 @@ class TunnelService:
         La lista ``tunnels`` se ordena por uso (más usados primero).
         """
         tm = TunnelManager.get()
+        vault_meta = vault_status()
         tunnels_out: list[dict[str, Any]] = []
         counts = {
             "total": 0,
@@ -105,6 +107,8 @@ class TunnelService:
                 auth_mode = normalize_auth_mode(tunnel.get("auth_mode"))
             except ValueError:
                 auth_mode = DEFAULT_AUTH_MODE
+            stored = has_password(tid, tunnel.get("remote"))
+            vault_locked = bool(vault_meta.get("storage") == "vault" and vault_meta.get("locked"))
             item = {
                 "id": tid,
                 "name": tunnel.get("name", tid),
@@ -117,7 +121,8 @@ class TunnelService:
                 "squid": bool(tunnel.get("squid")),
                 "depends_on": tunnel.get("depends_on"),
                 "auth_mode": auth_mode,
-                "has_password": has_password(tid, tunnel.get("remote")),
+                "has_password": stored,
+                "vault_locked": vault_locked,
                 "connect_count": usage["connect_count"],
                 "last_used": usage["last_used"],
                 "status": status,
@@ -144,6 +149,8 @@ class TunnelService:
         return {
             "tunnels": tunnels_out,
             "counts": counts,
+            "password_storage": vault_meta.get("storage", "plain"),
+            "vault": vault_meta,
             "squid": {
                 "name": squid_cfg.get("name", "squid"),
                 "status": DockerManager.squid_status(squid_cfg.get("name", "squid")),
@@ -301,8 +308,8 @@ class TunnelService:
 
         Campos editables: name, description, remote, type, networks,
         local_port, remote_port, squid, depends_on, auth_mode.
-        El ``id`` no cambia (es la clave estable de la API / depends_on).
-        La contraseña NO va en el YAML.
+        El ``id`` no cambia (es la clave estable de la API /
+        depends_on). La contraseña NO va en el YAML.
 
         Returns:
             (ok, mensaje, definición_resultante | None)
@@ -407,7 +414,10 @@ class TunnelService:
             auth_mode = DEFAULT_AUTH_MODE
         out = dict(tunnel)
         out["auth_mode"] = auth_mode
-        out["has_password"] = has_password(tid, tunnel.get("remote")) if tid else False
+        stored = has_password(tid, tunnel.get("remote")) if tid else False
+        meta = vault_status()
+        out["has_password"] = stored
+        out["vault_locked"] = bool(meta.get("storage") == "vault" and meta.get("locked"))
         return out
 
     @classmethod
@@ -427,6 +437,8 @@ class TunnelService:
             return False, 404, f"túnel '{tunnel_id}' no encontrado", None
         try:
             set_password(tunnel_id, str(password or ""))
+        except VaultLockedError:
+            return False, 423, "vault bloqueado: desbloqueá con POST /api/vault/unlock", None
         except ValueError as exc:
             return False, 400, str(exc), None
         if auth_mode is not None and str(auth_mode).strip() != "":
@@ -453,7 +465,10 @@ class TunnelService:
         tunnel = cls.find_definition(tunnel_id)
         if tunnel is None:
             return False, 404, f"túnel '{tunnel_id}' no encontrado", None
-        delete_password(tunnel_id, tunnel.get("remote"))
+        try:
+            delete_password(tunnel_id, tunnel.get("remote"))
+        except VaultLockedError:
+            return False, 423, "vault bloqueado: desbloqueá con POST /api/vault/unlock", None
         try:
             auth_mode = normalize_auth_mode(tunnel.get("auth_mode"))
         except ValueError:

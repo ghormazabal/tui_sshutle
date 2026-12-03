@@ -15,6 +15,7 @@ MENU_OPTIONS = [
     ("connect",  "⚡  Conectar",             "Iniciar o detener túneles sshuttle"),
     ("active",   "📡  Conexiones activas",    "Ver túneles activos con gráfico de tráfico"),
     ("config",   "⚙️   Configuración",         "Añadir, editar o eliminar túneles"),
+    ("vault",    "🔐  Vault SSH",             "Desbloquear / bloquear almacén cifrado"),
     ("quit",     "✖   Salir",                 "Desconectar todo y cerrar"),
 ]
 
@@ -107,6 +108,9 @@ class MainMenuScreen(Screen):
         elif key == "config":
             from src.ui.screens.config_screen import ConfigScreen
             self.app.push_screen(ConfigScreen())
+        elif key == "vault":
+            from src.ui.screens.vault_screen import VaultScreen
+            self.app.push_screen(VaultScreen())
         elif key == "quit":
             self.action_quit_app()
 

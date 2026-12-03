@@ -23,6 +23,11 @@ Documentación detallada: [`docs/`](docs/README.md).
 - **Configuración vía YAML** (`config/tunnels.yaml`) o desde el menú de la propia TUI con búsqueda integrada
 - **Contenedor aislado** — sin instalar sshuttle ni dependencias Python en el host
 - **SSH transparente** — monta `config/ssh/` y resuelve los `Include` y symlinks del config de SSH
+- **Contraseñas SSH opcionales** — además de clave (`auth_mode: key`, default),
+  `password` o `key_password`. El almacén puede ser **plano** (archivos `0600`,
+  default) o un **vault** cifrado (AES-256-GCM + scrypt). Si elegís vault, cada
+  arranque del daemon hay que desbloquearlo con la maestra en la extensión GNOME
+  o en la TUI; la maestra **no** se guarda. Detalle: [Autenticación SSH](docs/gnome-extension.md#autenticación-ssh) y [configuration.md](docs/configuration.md).
 
 ## Requisitos del host
 

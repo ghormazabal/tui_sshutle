@@ -124,6 +124,28 @@ class PanelIndicator extends PanelMenu.Button {
         };
         this._header.onDaemonStart = () => this._daemonAction('start');
         this._header.onDaemonStop = () => this._daemonAction('stop');
+        this._header.onVaultUnlock = async (master, confirm, onError) => {
+            try {
+                await this._client.unlockVault(master, confirm);
+                this._header.hideVaultForm();
+                this._header.setApiLine('Vault desbloqueado');
+                await this._refreshAll();
+            } catch (e) {
+                const msg = String(e.message || e);
+                onError?.(msg);
+                this._header.setApiLine(msg);
+            }
+        };
+        this._header.onVaultLock = async () => {
+            try {
+                await this._client.lockVault();
+                this._header.hideVaultForm();
+                this._header.setApiLine('Vault bloqueado');
+                await this._refreshAll();
+            } catch (e) {
+                this._header.setApiLine(String(e.message || e));
+            }
+        };
 
         this._tunnels.onToggle = async id => {
             try {
@@ -239,6 +261,9 @@ class PanelIndicator extends PanelMenu.Button {
             if (!quiet) {
                 this._header.setOnline(true, this._client.baseUrl());
                 this._header.setSummary(summary.text, summary.kind);
+                if (data.vault)
+                    this._header.setVaultStatus(data.vault);
+                this._edit?.setVaultStatus?.(data.vault || null);
                 this._tunnels.render(data.tunnels || []);
 
                 const sel = this._traffic.selectedId();

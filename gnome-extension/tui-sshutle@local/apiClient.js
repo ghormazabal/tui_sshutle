@@ -176,4 +176,23 @@ export class ApiClient {
     deletePassword(id) {
         return this.request('DELETE', `/api/tunnels/${encodeURIComponent(id)}/password`);
     }
+
+    getVaultStatus() {
+        return this.request('GET', '/api/vault/status');
+    }
+
+    unlockVault(master, confirm) {
+        const body = { master };
+        if (confirm != null && confirm !== '')
+            body.confirm = confirm;
+        return this.request('POST', '/api/vault/unlock', body);
+    }
+
+    lockVault() {
+        return this.request('POST', '/api/vault/lock', {});
+    }
+
+    setPasswordStorage(mode) {
+        return this.request('PUT', '/api/vault/storage', { password_storage: mode });
+    }
 }

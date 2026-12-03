@@ -1,4 +1,7 @@
-"""Almacén de contraseñas SSH por túnel (un archivo 0600 por id).
+"""Almacén plano de contraseñas SSH por túnel (un archivo 0600 por id).
+
+Sigue siendo el default (`password_storage: plain`). El vault cifrado
+opcional vive en ``password_vault`` / ``secret_store``.
 
 Ruta canónica: ``/app/config/ssh/passwords/<tunnel_id>`` (bind mount
 ``./config:/app/config``). No escribir en ``/root/.ssh`` (montado :ro).
@@ -164,6 +167,51 @@ def has_password(
     if remote:
         return resolve_password_file(tunnel_id, remote, base_dir=base_dir) is not None
     return password_file(tunnel_id, base_dir=base_dir) is not None
+
+
+def get_password(
+    tunnel_id: str,
+    remote: str | None = None,
+    *,
+    base_dir: Path | None = None,
+) -> str | None:
+    """Lee el secreto del archivo plano. None si no hay. No loguear el valor."""
+    path = resolve_password_file(tunnel_id, remote, base_dir=base_dir)
+    if path is None:
+        return None
+    try:
+        data = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if data.endswith("\n"):
+        data = data[:-1]
+    return data if data.strip() else None
+
+
+def iter_plaintext_files(*, base_dir: Path | None = None) -> list[tuple[str, Path]]:
+    """Pares (nombre_archivo, ruta) del almacén plano, sin leer el contenido.
+
+    Ignora temporales y el archivo ``.vault``. No lista nombres en logs.
+    """
+    base = _passwords_dir(base_dir)
+    out: list[tuple[str, Path]] = []
+    try:
+        if not base.is_dir():
+            return out
+        for path in sorted(base.iterdir()):
+            if not path.is_file():
+                continue
+            name = path.name
+            if name.startswith(".") or name.endswith(".tmp") or name.endswith(".vault"):
+                continue
+            try:
+                tid = _safe_id(name)
+            except UnsafeTunnelIdError:
+                continue
+            out.append((tid, path))
+    except OSError:
+        return out
+    return out
 
 
 def set_password(tunnel_id: str, password: str, *, base_dir: Path | None = None) -> None:

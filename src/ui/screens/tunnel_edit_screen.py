@@ -9,7 +9,8 @@ from textual.widgets import Header, Footer, Static, Input, TextArea, Button, Lab
 from textual.containers import Vertical, Horizontal, ScrollableContainer
 
 from src.core.config_manager import slugify
-from src.core.password_store import AUTH_MODES, DEFAULT_AUTH_MODE, has_password, normalize_auth_mode
+from src.core.password_store import AUTH_MODES, DEFAULT_AUTH_MODE, normalize_auth_mode
+from src.core.secret_store import has_password
 
 
 class TunnelEditScreen(Screen):
@@ -166,6 +167,12 @@ class TunnelEditScreen(Screen):
                 except ValueError:
                     auth_value = DEFAULT_AUTH_MODE
                 pw_saved = has_password(t["id"], t.get("remote")) if t.get("id") else False
+                if pw_saved is None:
+                    pw_label = "Vault bloqueado — desbloqueá antes de ver o guardar"
+                elif pw_saved:
+                    pw_label = "Hay una contraseña guardada"
+                else:
+                    pw_label = "Sin contraseña"
                 yield Label("Autenticación SSH", classes="field-label")
                 yield Select(
                     (
@@ -179,10 +186,7 @@ class TunnelEditScreen(Screen):
                 )
                 yield Label("Contraseña SSH (vacío = no cambiar)", classes="field-label")
                 yield Input(placeholder="••••••••", password=True, id="inp-password")
-                yield Static(
-                    "Hay una contraseña guardada" if pw_saved else "Sin contraseña",
-                    id="pw-status",
-                )
+                yield Static(pw_label, id="pw-status")
                 yield Button("Borrar contraseña", variant="warning", id="btn-del-password")
 
                 # ── Sección sshuttle ─────────────────────────────────────

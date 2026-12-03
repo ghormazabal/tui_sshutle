@@ -26,6 +26,8 @@ squid:
   port: 3128
   dns: ""                    # opcional
 
+password_storage: plain      # plain (default) | vault  — no es un secreto
+
 tunnels:
   - id: mi-servidor          # id estable (API / depends_on)
     type: sshuttle           # sshuttle | reverse | both
@@ -41,6 +43,23 @@ tunnels:
     auth_mode: key           # opcional: key (default) | password | key_password
                              # la contraseña NO va aquí; ver gnome-extension.md
 ```
+
+### `password_storage`
+
+Clave de primer nivel (junto a `squid`), **no es un secreto**. Default:
+`plain` si falta.
+
+| Valor | Dónde vive la contraseña SSH |
+|-------|------------------------------|
+| `plain` (default) | Archivos `0600` en `config/ssh/passwords/<id>` |
+| `vault` | Un archivo cifrado `config/ssh/passwords.vault` (AES-256-GCM + scrypt) |
+
+El vault arranca **bloqueado**. Hay que desbloquearlo con la maestra en
+la extensión GNOME o en la TUI cada vez que arranca el daemon. La
+extensión/TUI **no** guardan la maestra. Cambiar a `vault` **no** migra automáticamente
+los archivos en claro: `POST /api/vault/migrate` o
+`python -m src.migrate_passwords` (por defecto no borra el plano).
+Advertencia: si elegís vault, cada arranque del daemon pide la maestra.
 
 ### Tipos
 

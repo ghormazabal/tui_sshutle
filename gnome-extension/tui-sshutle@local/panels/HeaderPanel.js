@@ -24,6 +24,24 @@ export function statusBadgeClass(kind) {
  * @param {import('../apiClient.js').ApiClient} _client
  */
 export function createHeader(_client) {
+    function makeMaskedEntry(hint) {
+        const entry = new St.Entry({
+            style_class: 'tss-edit-entry',
+            hint_text: hint || '',
+            can_focus: true,
+            x_expand: true,
+        });
+        try {
+            entry.clutter_text.set_password_char('\u2022');
+        } catch (_) {
+        }
+        entry.connect('button-press-event', () => {
+            entry.clutter_text.grab_key_focus();
+            return Clutter.EVENT_STOP;
+        });
+        return entry;
+    }
+
     const root = new St.BoxLayout({
         vertical: true,
         style_class: 'tss-header',
@@ -82,6 +100,58 @@ export function createHeader(_client) {
     daemonRow.add_child(daemonStatusBtn);
     root.add_child(daemonRow);
 
+    const vaultRow = new St.BoxLayout({ style_class: 'tss-actions', x_expand: true });
+    const vaultLabel = new St.Label({
+        text: 'Almacén: plano',
+        style_class: statusBadgeClass('muted'),
+        y_align: Clutter.ActorAlign.CENTER,
+    });
+    const vaultUnlockBtn = new St.Button({
+        style_class: 'tss-primary-btn',
+        child: new St.Label({ text: 'Desbloquear' }),
+    });
+    const vaultLockBtn = new St.Button({
+        style_class: 'tss-danger-btn',
+        child: new St.Label({ text: 'Bloquear' }),
+    });
+    vaultRow.add_child(vaultLabel);
+    vaultRow.add_child(vaultUnlockBtn);
+    vaultRow.add_child(vaultLockBtn);
+    root.add_child(vaultRow);
+
+    const vaultForm = new St.BoxLayout({
+        vertical: true,
+        style_class: 'tss-edit-form',
+        x_expand: true,
+        visible: false,
+    });
+    const vaultWarn = new St.Label({
+        text: 'La extensión NO guarda la maestra. Cada arranque del daemon hay que desbloquear.',
+        style_class: 'tss-status',
+    });
+    const vaultMaster = makeMaskedEntry('Contraseña maestra');
+    const vaultConfirm = makeMaskedEntry('Confirmá la maestra (solo al crear)');
+    const vaultFormErr = new St.Label({ text: '', style_class: 'tss-status' });
+    const vaultFormBtns = new St.BoxLayout({ style_class: 'tss-actions', x_expand: true });
+    const vaultOkBtn = new St.Button({
+        style_class: 'tss-primary-btn',
+        child: new St.Label({ text: 'OK' }),
+    });
+    const vaultCancelBtn = new St.Button({
+        style_class: 'tss-log-btn',
+        child: new St.Label({ text: 'Cancelar' }),
+    });
+    vaultFormBtns.add_child(vaultOkBtn);
+    vaultFormBtns.add_child(vaultCancelBtn);
+    vaultForm.add_child(vaultWarn);
+    vaultForm.add_child(vaultMaster);
+    vaultForm.add_child(vaultConfirm);
+    vaultForm.add_child(vaultFormErr);
+    vaultForm.add_child(vaultFormBtns);
+    root.add_child(vaultForm);
+
+    let vaultState = { storage: 'plain', exists: false, unlocked: false, locked: false };
+
     root.add_child(new St.Label({
         text: 'TUNNEL ACTIONS',
         style_class: 'tss-section',
@@ -110,12 +180,28 @@ export function createHeader(_client) {
 
     let daemonBusy = false;
 
+    function vaultStatusText(st) {
+        const storage = (st && st.storage) || 'plain';
+        const exists = !!(st && st.exists);
+        const unlocked = !!(st && st.unlocked);
+        if (storage === 'plain') {
+            if (!exists)
+                return 'Almacén: plano';
+            return unlocked ? 'Almacén: plano · Vault: desbloqueado' : 'Almacén: plano · Vault: bloqueado';
+        }
+        if (!exists)
+            return 'Vault: no creado';
+        return unlocked ? 'Vault: desbloqueado' : 'Vault: bloqueado';
+    }
+
     const api = {
         root,
         onRefresh: null,
         onDisconnectAll: null,
         onDaemonStart: null,
         onDaemonStop: null,
+        onVaultUnlock: null,
+        onVaultLock: null,
         setSummary(text, kind = 'muted') {
             summary.text = text || '—';
             summary.style_class = statusBadgeClass(kind);
@@ -146,7 +232,42 @@ export function createHeader(_client) {
                 api.setApiLine(detail);
             }
         },
+        setVaultStatus(st) {
+            vaultState = st || { storage: 'plain', exists: false, unlocked: false, locked: false };
+            vaultLabel.text = vaultStatusText(vaultState);
+            const unlocked = !!(vaultState.unlocked);
+            vaultLabel.style_class = statusBadgeClass(
+                unlocked ? 'ok' : (vaultState.storage === 'vault' ? 'warn' : 'muted')
+            );
+        },
+        hideVaultForm() {
+            vaultForm.visible = false;
+            vaultMaster.set_text('');
+            vaultConfirm.set_text('');
+            vaultFormErr.text = '';
+        },
     };
+
+    vaultUnlockBtn.connect('clicked', () => {
+        const creating = !vaultState.exists;
+        vaultConfirm.visible = creating;
+        vaultWarn.text = creating
+            ? 'Crear vault: cada arranque del daemon hay que ingresar la maestra. La extensión NO la guarda.'
+            : 'La extensión NO guarda la maestra. Cada arranque del daemon hay que desbloquear.';
+        vaultForm.visible = true;
+        vaultFormErr.text = '';
+        vaultMaster.set_text('');
+        vaultConfirm.set_text('');
+    });
+    vaultLockBtn.connect('clicked', () => api.onVaultLock?.());
+    vaultCancelBtn.connect('clicked', () => api.hideVaultForm());
+    vaultOkBtn.connect('clicked', () => {
+        const master = vaultMaster.get_text() || '';
+        const confirm = vaultConfirm.visible ? (vaultConfirm.get_text() || '') : null;
+        api.onVaultUnlock?.(master, confirm, msg => {
+            vaultFormErr.text = msg || '';
+        });
+    });
 
     refreshBtn.connect('clicked', () => api.onRefresh?.());
     disconnectAllBtn.connect('clicked', () => api.onDisconnectAll?.());

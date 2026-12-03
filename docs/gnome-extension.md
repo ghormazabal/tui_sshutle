@@ -198,6 +198,13 @@ La respuesta de health es un JSON con `"ok": true`, `"service": "tui_sshutle"`
 y `"mode": "daemon"`. `./daemon.sh status` muestra el contenedor y el
 mismo ping.
 
+Si usás **vault** (`password_storage: vault` en `tunnels.yaml`), el
+daemon arranca con el almacén **bloqueado**. En el popup, sección
+**DAEMON**, pulsá **Desbloquear** e ingresá la maestra (enmascarada).
+La extensión **no** la guarda: hay que repetirlo en cada arranque.
+El default es almacén **plano** (archivos `0600`); en ese caso no hace
+falta desbloquear.
+
 Si configuraste un token:
 
 ```bash
@@ -308,9 +315,12 @@ La extensión **no crea** túneles nuevos (eso se hace en
    `depends_on` o el modo de autenticación SSH (`key` / `password` /
    `key+password`). El `id` no se puede cambiar.
 3. **Guardar** envía `PUT /api/tunnels/{id}` (y, si el campo de
-   contraseña no está vacío, `PUT …/password`). Vacío no borra la
-   contraseña guardada. **Borrar contraseña** llama a `DELETE …/password`.
-   **Cancelar** o **Cerrar** descartan el formulario.
+   contraseña no está vacío, `PUT …/password`). Al guardar una
+   contraseña el panel pregunta **plano vs vault** y, si elegís vault,
+   muestra la advertencia de la maestra en cada arranque. Vacío no borra
+   la contraseña guardada. **Borrar contraseña** llama a `DELETE …/password`.
+   Si el modo es vault y está bloqueado, hay que desbloquear en DAEMON
+   primero (HTTP 423). **Cancelar** o **Cerrar** descartan el formulario.
 
 ### 11. Desinstalar
 
@@ -359,7 +369,10 @@ tuyos.
       hasta **Connected**, ver el **Log** y desconectarlo
 - [ ] **Edit** → **Guardar** actualiza ese túnel en `tunnels.yaml`
 - [ ] **Edit** puede elegir auth SSH (`key` / `password` / `key+password`)
-      y guardar o borrar una contraseña (el campo nunca muestra el secreto)
+      y guardar o borrar una contraseña (el campo nunca muestra el secreto);
+      al guardar pregunta plano vs vault
+- [ ] Si usás vault: **DAEMON** muestra bloqueado/desbloqueado, **Desbloquear**
+      pide la maestra (no se guarda) y **Bloquear** llama a `/api/vault/lock`
 
 ## Autenticación SSH
 
@@ -369,15 +382,23 @@ contraseña ni confirma huellas de host.
 
 También se puede autenticar con **contraseña** (`password`) o
 **clave y luego contraseña** (`key_password`), editable desde el panel
-GNOME o la TUI. Eso **no** estaba en el daemon publicado hasta ahora:
-hace falta **rebuild de la imagen** y, para la UI, **reinstalar la
-extensión** y cerrar sesión en Wayland.
+GNOME o la TUI. El almacén de esa contraseña es **opcionalmente cifrado**:
 
-La contraseña vive en `config/ssh/passwords/<tunnel_id>` (permiso `600`,
-gitignored vía `config/ssh/`). **Nunca** en `tunnels.yaml`. El snapshot
-de la API solo expone `has_password` (bool) y `auth_mode`. El contenedor
-la inyecta con `SSH_ASKPASS` y un archivo `600`; no aparece en argv ni
-en `ps`.
+| `password_storage` | Dónde | Notas |
+|--------------------|-------|-------|
+| `plain` (default) | `config/ssh/passwords/<id>` modo `600` | Sin maestra; válido y suficiente |
+| `vault` | `config/ssh/passwords.vault` (AES-256-GCM + scrypt) | Cada arranque del daemon hay que desbloquear con la maestra en GNOME o TUI. **No** se guarda la maestra |
+
+`password_storage` va en `tunnels.yaml` (clave de primer nivel, no es
+secreto). **Nunca** pongas la contraseña SSH ni la maestra en el YAML.
+El snapshot solo expone `has_password` (bool o `null` si el vault está
+bloqueado), `auth_mode` y el bloque `vault`. En modo vault el daemon
+entrega la contraseña a SSH vía ASKPASS y un archivo **temporal en
+tmpfs** (no en el bind mount); en plano sigue el archivo `600`.
+
+Esto **no** estaba en el daemon publicado hasta ahora: hace falta
+**rebuild de la imagen**, **reinstalar la extensión** y cerrar sesión
+en Wayland.
 
 ### Dónde van las claves
 
@@ -431,22 +452,31 @@ continue connecting». Opciones:
 | `password` | ASKPASS; sin BatchMode; no desactiva pubkey si hay ProxyJump en los args |
 | `key_password` | Clave primero, luego contraseña |
 
-El archivo canónico es `config/ssh/passwords/<tunnel_id>`. Compatibilidad:
-si no hay archivo para el `id`, se busca uno cuyo nombre coincida con el
-**alias SSH** de `remote` (la parte después de `@`, o el string entero).
+En **plano**, el archivo canónico es `config/ssh/passwords/<tunnel_id>`.
+Compatibilidad: si no hay archivo para el `id`, se busca uno cuyo nombre
+coincida con el **alias SSH** de `remote` (la parte después de `@`, o el
+string entero). En **vault**, el mapa usa esos mismos ids; si el vault
+está bloqueado el connect con `password` / `key_password` falla al
+instante con «vault bloqueado» (sin TTY ni ASKPASS vacío).
 
 Desde **Edit** del panel: selector de modo, campo enmascarado (vacío = no
-cambiar), texto «Hay una contraseña guardada» / «Sin contraseña», y
-**Borrar contraseña**. La TUI hace lo mismo contra el almacén en el
-mismo proceso (no pasa por la API).
+cambiar), elección plano vs vault con advertencia de la maestra, texto
+«Hay una contraseña guardada» / «Sin contraseña» / «Vault bloqueado», y
+**Borrar contraseña**. En **DAEMON**: indicador Vault y botones
+Desbloquear / Bloquear. La TUI hace lo mismo contra el almacén **en
+proceso** (no pasa por la API HTTP).
+
+Migración plano→vault (no borra los en claro por defecto):
+`POST /api/vault/migrate` o `python -m src.migrate_passwords`.
 
 `depends_on` no cambia: el hijo omite la sonda si el padre está
 `connected`, pero hereda el env de contraseña si le corresponde.
 ProxyJump suele ir por clave; el wrapper no pone `PubkeyAuthentication=no`
 si hay `-J` / `ProxyJump` en los args.
 
-Si `auth_mode` es `password` y no hay archivo, el connect falla con un
-error claro (sin filtrar el secreto).
+Si `auth_mode` es `password` y no hay secreto, el connect falla con un
+error claro (sin filtrar el secreto). Si el storage es vault y está
+bloqueado, el error es **vault bloqueado**.
 
 ## Requisitos del servidor remoto
 
@@ -555,6 +585,11 @@ El badge de la cabecera del popup resume lo mismo en texto, por ejemplo
 - El badge **Online** / **Offline** refleja si la última consulta a la
   API tuvo éxito. Debajo hay una línea de estado (URL, mensajes de
   Start/Stop, errores HTTP)
+- Indicador **Vault** (`Almacén: plano` / `Vault: bloqueado` /
+  `desbloqueado` / `no creado`). **Desbloquear** pide la maestra
+  enmascarada (y confirmación si hay que crear el vault); **Bloquear**
+  llama a `POST /api/vault/lock`. La extensión no guarda la maestra.
+  El polling del menú abierto refresca este estado
 
 Si no está definido **Ruta del proyecto**, se buscan `daemon.sh` en rutas
 típicas bajo `$HOME` (`Github/tui_sshutle`, `Projects/…`, `proyectos/…`,
@@ -600,9 +635,12 @@ cambia. El campo de contraseña **nunca** se rellena con el secreto (la
 API no lo da).
 
 **Guardar** hace `PUT /api/tunnels/{id}` (y `PUT …/password` si el campo
-tiene texto) y reescribe `config/tunnels.yaml` (con `.bak`). Vacío no
-borra la contraseña. **Borrar contraseña** llama a `DELETE`. **Cancelar**,
-**Cerrar** o cerrar el popup ocultan el formulario y restauran el ancho.
+tiene texto) y reescribe `config/tunnels.yaml` (con `.bak`). Al haber
+contraseña nueva pregunta plano vs vault (advertencia si vault: cada
+arranque del daemon pide la maestra; la extensión no la guarda). Vacío
+no borra la contraseña. **Borrar contraseña** llama a `DELETE`.
+**Cancelar**, **Cerrar** o cerrar el popup ocultan el formulario y
+restauran el ancho.
 
 ### DETAIL / LOG
 
@@ -742,7 +780,8 @@ túneles que estuvieran activos. Hazlo cuando no haya ninguno conectado.
 | Badge rojo / «Daemon offline» | `./daemon.sh status` y `curl -sS http://127.0.0.1:18765/api/health`. Si está parado: **Start** o `./daemon.sh start` |
 | Start no levanta el contenedor | Preferencias → **Ruta del proyecto**, o deja que auto-detecte. Mira la línea de estado bajo las acciones |
 | HTTP 401 / token inválido | El daemon tiene token y la extensión no (o no coinciden). Pon el mismo valor en ambos, o deja los dos vacíos. Si solo la extensión tiene token y el daemon no, la API lo ignora y funciona |
-| Unreachable / probe falla | Clave, usuario, `known_hosts` (en modo `key` BatchMode no pregunta), Python 3 en el remoto, o red/salto. Si usas contraseña: `auth_mode` + archivo en `config/ssh/passwords/<id>`. Revisa el Log y `./daemon.sh logs` |
+| Unreachable / probe falla | Clave, usuario, `known_hosts` (en modo `key` BatchMode no pregunta), Python 3 en el remoto, o red/salto. Si usas contraseña: `auth_mode` + almacén plano o vault desbloqueado. Revisa el Log y `./daemon.sh logs` |
+| Connect dice «vault bloqueado» | `password_storage: vault` y el daemon no tiene la maestra en memoria. **Desbloquear** en DAEMON (o en la TUI). Rebuild de imagen si el endpoint no existe |
 | Start no puede usar iptables | El contenedor necesita `privileged` y `network_mode: host`. El usuario debe estar en `docker` (relogin) |
 | Extensión no aparece en la barra | `ls ~/.local/share/gnome-shell/extensions/tui-sshutle@local` y `gnome-extensions enable tui-sshutle@local`. Luego recarga el Shell |
 | UI antigua después de un pull | `./reinstall.sh` (o schemas si usas symlink) y recarga el Shell. El JS no se recarga solo en Wayland |

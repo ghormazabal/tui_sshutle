@@ -8,7 +8,14 @@ from textual.screen import Screen
 from textual.widgets import Header, Footer, Static, ListView, ListItem, Label, Input
 
 from src.core.config_manager import get_tunnels, save_tunnels
-from src.core.password_store import delete_password, set_password
+from src.core.password_vault import get_vault
+from src.core.secret_store import (
+    VaultLockedError,
+    delete_password,
+    get_storage,
+    set_password,
+    set_storage,
+)
 
 
 class ConfigScreen(Screen):
@@ -170,7 +177,10 @@ class ConfigScreen(Screen):
         tid = tunnel["id"]
         tunnels = [t for t in get_tunnels() if t["id"] != tid]
         save_tunnels(tunnels)
-        delete_password(tid, tunnel.get("remote"))
+        try:
+            delete_password(tid, tunnel.get("remote"))
+        except VaultLockedError:
+            self.notify("Túnel borrado; la entrada del vault sigue (vault bloqueado).", severity="warning")
         self._reload_list()
 
     def _on_edit_done(self, result: dict | None) -> None:
@@ -187,11 +197,54 @@ class ConfigScreen(Screen):
             tunnels.append(result)
         save_tunnels(tunnels)
         tid = result["id"]
+        if password:
+            from src.ui.screens.vault_dialogs import StorageChoiceScreen
+
+            self.app.push_screen(
+                StorageChoiceScreen(),
+                lambda choice, t=tid, p=password: self._after_storage_choice(t, p, choice),
+            )
+            return
         try:
-            if password:
-                set_password(tid, password)
-            elif delete_pw:
+            if delete_pw:
                 delete_password(tid)
+        except VaultLockedError:
+            self.notify("Vault bloqueado: desbloqueá antes de borrar la contraseña.", severity="error")
+        except ValueError:
+            pass
+        self._reload_list()
+
+    def _after_storage_choice(self, tid: str, password: str, choice: str | None) -> None:
+        if choice not in ("plain", "vault"):
+            self._reload_list()
+            return
+        if get_storage() != choice:
+            try:
+                set_storage(choice)
+            except ValueError:
+                pass
+        if choice == "vault" and get_vault().is_locked():
+            from src.ui.screens.vault_dialogs import VaultUnlockScreen
+
+            self.app.push_screen(
+                VaultUnlockScreen(),
+                lambda ok, t=tid, p=password: self._set_pw_after_unlock(t, p, ok),
+            )
+            return
+        self._write_password(tid, password)
+
+    def _set_pw_after_unlock(self, tid: str, password: str, ok: bool) -> None:
+        if not ok:
+            self.notify("Vault bloqueado: la contraseña no se guardó.", severity="error")
+            self._reload_list()
+            return
+        self._write_password(tid, password)
+
+    def _write_password(self, tid: str, password: str) -> None:
+        try:
+            set_password(tid, password)
+        except VaultLockedError:
+            self.notify("Vault bloqueado: desbloqueá antes de guardar.", severity="error")
         except ValueError:
             pass
         self._reload_list()

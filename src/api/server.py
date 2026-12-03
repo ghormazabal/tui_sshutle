@@ -34,6 +34,14 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlparse
 
 from src.build_info import BUILD_DATE, VERSION
+from src.core.secret_store import (
+    api_lock,
+    api_migrate,
+    api_rekey,
+    api_set_storage,
+    api_unlock,
+    vault_status,
+)
 from src.core.tunnel_service import TunnelService
 
 logger = logging.getLogger("tui_sshutle.api")
@@ -86,7 +94,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         # Nunca volcar el body de /password (el requestline no lo incluye;
         # igual no interpolamos el JSON).
         path = urlparse(self.path).path
-        if path.rstrip("/").endswith("/password"):
+        p = path.rstrip("/")
+        if p.endswith("/password") or p.endswith("/unlock") or p.endswith("/rekey"):
             logger.info("%s - %s %s (body omitido)", self.address_string(), self.command, path)
             return
         logger.info("%s - %s", self.address_string(), fmt % args)
@@ -158,6 +167,8 @@ class ApiHandler(BaseHTTPRequestHandler):
         routes: list[tuple[re.Pattern[str] | str, Callable[[re.Match[str] | None], None]]] = [
             ("/api/health", lambda _m: self._health()),
             ("/api/status", lambda _m: self._status()),
+            ("/api/settings", lambda _m: self._settings_get()),
+            ("/api/vault/status", lambda _m: self._vault_status()),
             ("/api/tunnels", lambda _m: self._list_tunnels()),
             ("/api/squid", lambda _m: self._squid()),
             (_RE_TRAFFIC, lambda m: self._traffic(unquote(m.group(1)) if m else "")),
@@ -186,6 +197,20 @@ class ApiHandler(BaseHTTPRequestHandler):
         pw_match = _RE_PASSWORD.match(path)
         if pw_match:
             self._put_password(unquote(pw_match.group(1)), body)
+            return
+
+        if path == "/api/vault/unlock":
+            self._vault_unlock(body)
+            return
+        if path == "/api/vault/lock":
+            ok, status, msg, payload = api_lock()
+            self._send(status, {"ok": ok, "message": msg, **(payload or {})})
+            return
+        if path == "/api/vault/rekey":
+            self._vault_rekey(body)
+            return
+        if path == "/api/vault/migrate":
+            self._vault_migrate(body)
             return
 
         if path == "/api/tunnels/connect-all":
@@ -230,6 +255,9 @@ class ApiHandler(BaseHTTPRequestHandler):
             self._unauthorized()
             return
         path = self._path_only()
+        if path in ("/api/settings", "/api/vault/storage"):
+            self._put_storage(self._read_json())
+            return
         pw_match = _RE_PASSWORD.match(path)
         if pw_match:
             self._put_password(unquote(pw_match.group(1)), self._read_json())
@@ -309,8 +337,63 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "version": VERSION,
                 "counts": snap["counts"],
                 "squid": snap["squid"],
+                "password_storage": snap.get("password_storage", "plain"),
+                "vault": snap.get("vault"),
             },
         )
+
+    def _settings_get(self) -> None:
+        st = vault_status()
+        self._send(200, {"ok": True, "password_storage": st.get("storage", "plain"), "vault": st})
+
+    def _vault_status(self) -> None:
+        st = vault_status()
+        self._send(200, {"ok": True, **st})
+
+    def _vault_unlock(self, body: dict) -> None:
+        master = body.get("master") if isinstance(body, dict) else None
+        confirm = None
+        if isinstance(body, dict):
+            if "confirm" in body:
+                confirm = body.get("confirm")
+            elif "master_confirm" in body:
+                confirm = body.get("master_confirm")
+        ok, status, msg, payload = api_unlock(master, confirm)
+        if not ok:
+            self._send(status, {"ok": False, "error": msg})
+            return
+        self._send(status, {"ok": True, "message": msg, **(payload or {})})
+
+    def _vault_rekey(self, body: dict) -> None:
+        old = body.get("old") if isinstance(body, dict) else None
+        new = body.get("new") if isinstance(body, dict) else None
+        new_confirm = body.get("new_confirm") if isinstance(body, dict) else None
+        ok, status, msg, payload = api_rekey(old, new, new_confirm)
+        if not ok:
+            self._send(status, {"ok": False, "error": msg})
+            return
+        self._send(status, {"ok": True, "message": msg, **(payload or {})})
+
+    def _vault_migrate(self, body: dict) -> None:
+        delete_plaintext = bool(body.get("delete_plaintext")) if isinstance(body, dict) else False
+        ok, status, msg, payload = api_migrate(delete_plaintext=delete_plaintext)
+        if not ok:
+            self._send(status, {"ok": False, "error": msg})
+            return
+        self._send(status, {"ok": True, "message": msg, **(payload or {})})
+
+    def _put_storage(self, body: dict) -> None:
+        mode = body.get("password_storage") if isinstance(body, dict) else None
+        ok, status, msg, payload = api_set_storage(mode)
+        if not ok:
+            self._send(status, {"ok": False, "error": msg})
+            return
+        self._send(status, {
+            "ok": True,
+            "message": msg,
+            "password_storage": (payload or {}).get("storage"),
+            **(payload or {}),
+        })
 
     def _list_tunnels(self) -> None:
         snap = TunnelService.snapshot()

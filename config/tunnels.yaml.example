@@ -10,6 +10,11 @@ squid:
 # ──────────────────────────────────────────────────────────────────────────────
 # Túneles
 # ──────────────────────────────────────────────────────────────────────────────
+# Almacén de contraseñas SSH: plain (archivos 0600, default) | vault (cifrado).
+# No es un secreto. Si usás vault, hay que desbloquear con la maestra
+# cada vez que arranque el daemon (la extensión/TUI no la guardan).
+password_storage: plain
+
 tunnels:
   # ── Tipo sshuttle (enruta subredes remotas al host local) ─────────────────
   - id: mi-servidor

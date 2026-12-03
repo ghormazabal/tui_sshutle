@@ -19,7 +19,14 @@ import time
 from collections import deque
 from typing import Literal
 
-from src.core.password_store import resolve_password_file
+from src.core.secret_store import (
+    VaultLockedError,
+    get_storage,
+    has_password,
+    prepare_askpass,
+    unlink_ephemeral_askpass,
+    vault_status,
+)
 
 # Muestras de historial de tráfico por túnel (segundos)
 _TRAFFIC_HISTORY = 60
@@ -84,10 +91,23 @@ class TunnelManager:
         mode = (auth_mode or "key").strip() or "key"
         env["TUI_SSHUTLE_TUNNEL_ID"] = tunnel_id
         env["TUI_SSHUTLE_AUTH_MODE"] = mode
-        path = resolve_password_file(tunnel_id, remote)
+        try:
+            path, ephemeral = prepare_askpass(tunnel_id, remote)
+        except VaultLockedError:
+            path, ephemeral = None, False
         if path is not None:
             env["SSH_ASKPASS_PASSWORD_FILE"] = str(path)
+            if ephemeral:
+                # tmpfs: ansible + sshuttle pueden leer más de una vez.
+                env["TUI_SSHUTLE_ASKPASS_EPHEMERAL"] = "1"
         return env
+
+    @staticmethod
+    def _schedule_askpass_cleanup(env: dict[str, str] | None, *, delay: float = 25.0) -> None:
+        """Borra el ASKPASS de tmpfs; no toca archivos 0600 del almacén plano."""
+        if not env or env.get("TUI_SSHUTLE_ASKPASS_EPHEMERAL") != "1":
+            return
+        unlink_ephemeral_askpass(env.get("SSH_ASKPASS_PASSWORD_FILE"), delay=delay)
 
     @staticmethod
     def _probe_ansible(
@@ -132,6 +152,23 @@ class TunnelManager:
         except Exception as exc:
             return False, time.monotonic() - t0, str(exc)
 
+    def _vault_blocked_error(
+        self,
+        tunnel_id: str,
+        auth_mode: str,
+    ) -> bool:
+        """password/key_password + vault bloqueado → error inmediato, sin ASKPASS."""
+        mode = (auth_mode or "key").strip() or "key"
+        if mode not in ("password", "key_password"):
+            return False
+        if get_storage() != "vault":
+            return False
+        meta = vault_status()
+        if not meta.get("locked"):
+            return False
+        self.mark_error(tunnel_id, "vault bloqueado")
+        return True
+
     def _missing_password_error(
         self,
         tunnel_id: str,
@@ -140,10 +177,11 @@ class TunnelManager:
         *,
         lookup_id: str | None = None,
     ) -> bool:
-        """Si auth_mode=password y no hay archivo, marca error y retorna True."""
+        """Si auth_mode=password y no hay secreto, marca error y retorna True."""
         if (auth_mode or "key") != "password":
             return False
-        if resolve_password_file(lookup_id or tunnel_id, remote) is not None:
+        stored = has_password(lookup_id or tunnel_id, remote)
+        if stored:
             return False
         with self._lock:
             info = self._tunnels.get(tunnel_id, {
@@ -178,6 +216,8 @@ class TunnelManager:
                 return
 
         mode = (auth_mode or "key").strip() or "key"
+        if self._vault_blocked_error(tunnel_id, mode):
+            return
         if self._missing_password_error(tunnel_id, remote, mode):
             return
 
@@ -210,12 +250,14 @@ class TunnelManager:
             )
             with self._lock:
                 if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "probing":
+                    self._schedule_askpass_cleanup(child_env, delay=2.0)
                     return  # cancelado por el usuario
                 if not ok:
                     self._tunnels[tunnel_id]["status"] = "unreachable"
                     self._tunnels[tunnel_id]["output"].append(
                         f"[probe] {remote} inaccesible: {reason}"
                     )
+                    self._schedule_askpass_cleanup(child_env, delay=2.0)
                     return
                 if latency > SLOW_THRESHOLD_S:
                     self._tunnels[tunnel_id]["status"] = "slow"
@@ -232,6 +274,7 @@ class TunnelManager:
                 time.sleep(1.5)
                 with self._lock:
                     if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "slow":
+                        self._schedule_askpass_cleanup(child_env, delay=2.0)
                         return  # cancelado durante el aviso
             self._launch_sshuttle(
                 tunnel_id, remote, networks, env=child_env,
@@ -267,6 +310,7 @@ class TunnelManager:
                 env=env,
             )
         except Exception as exc:
+            self._schedule_askpass_cleanup(env, delay=0)
             with self._lock:
                 if tunnel_id in self._tunnels:
                     self._tunnels[tunnel_id]["process"] = None
@@ -274,6 +318,7 @@ class TunnelManager:
                     self._tunnels[tunnel_id]["output"].append(f"Error al lanzar sshuttle: {exc}")
             return
 
+        self._schedule_askpass_cleanup(env, delay=25.0)
         with self._lock:
             if tunnel_id in self._tunnels:
                 self._tunnels[tunnel_id]["process"] = proc
@@ -282,6 +327,7 @@ class TunnelManager:
             else:
                 # Fue desconectado mientras esperábamos
                 proc.terminate()
+                self._schedule_askpass_cleanup(env, delay=0)
                 return
 
         t = threading.Thread(target=self._monitor, args=(tunnel_id,), daemon=True)
@@ -303,6 +349,8 @@ class TunnelManager:
 
         mode = (auth_mode or "key").strip() or "key"
         logical_id = tunnel_id[:-4] if tunnel_id.endswith(":rev") else tunnel_id
+        if self._vault_blocked_error(tunnel_id, mode):
+            return
         if self._missing_password_error(tunnel_id, remote, mode, lookup_id=logical_id):
             return
 
@@ -324,12 +372,14 @@ class TunnelManager:
             )
             with self._lock:
                 if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "probing":
+                    self._schedule_askpass_cleanup(child_env, delay=2.0)
                     return
                 if not ok:
                     self._tunnels[tunnel_id]["status"] = "unreachable"
                     self._tunnels[tunnel_id]["output"].append(
                         f"[probe] {remote} inaccesible: {reason}"
                     )
+                    self._schedule_askpass_cleanup(child_env, delay=2.0)
                     return
                 if latency > SLOW_THRESHOLD_S:
                     self._tunnels[tunnel_id]["status"] = "slow"
@@ -345,6 +395,7 @@ class TunnelManager:
                 time.sleep(1.5)
                 with self._lock:
                     if tunnel_id not in self._tunnels or self._tunnels[tunnel_id]["status"] != "slow":
+                        self._schedule_askpass_cleanup(child_env, delay=2.0)
                         return
             self._launch_reverse_ssh(
                 tunnel_id, remote, local_port, remote_port, env=child_env,
@@ -383,6 +434,7 @@ class TunnelManager:
                 env=env,
             )
         except Exception as exc:
+            self._schedule_askpass_cleanup(env, delay=0)
             with self._lock:
                 if tunnel_id in self._tunnels:
                     self._tunnels[tunnel_id]["process"] = None
@@ -390,6 +442,7 @@ class TunnelManager:
                     self._tunnels[tunnel_id]["output"].append(f"Error al lanzar ssh: {exc}")
             return
 
+        self._schedule_askpass_cleanup(env, delay=25.0)
         with self._lock:
             if tunnel_id in self._tunnels:
                 self._tunnels[tunnel_id]["process"] = proc
@@ -397,6 +450,7 @@ class TunnelManager:
                 self._tunnels[tunnel_id]["output"].append(f"$ {' '.join(cmd)}")
             else:
                 proc.terminate()
+                self._schedule_askpass_cleanup(env, delay=0)
                 return
 
         t = threading.Thread(target=self._monitor_reverse, args=(tunnel_id,), daemon=True)
