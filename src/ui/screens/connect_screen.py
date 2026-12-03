@@ -15,6 +15,7 @@ from textual.widgets import Header, Footer, Static, ListView, ListItem, Label, I
 from src.core.config_manager import get_tunnels
 from src.core.tunnel_manager import TunnelManager, TunnelStatus
 from src.core.tunnel_service import TunnelService
+from src.core.usage_store import sort_tunnels_by_usage
 
 # Colores Rich por estado
 _STATUS_COLOR: dict[TunnelStatus, str] = {
@@ -125,7 +126,7 @@ class ConnectScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        self._all_tunnels = get_tunnels()
+        self._all_tunnels = sort_tunnels_by_usage(get_tunnels())
         self._filtered: list[dict] = list(self._all_tunnels)
         self._last_status: dict[str, TunnelStatus] = {}
         self._build_list()
@@ -138,12 +139,12 @@ class ConnectScreen(Screen):
     def on_input_changed(self, event: Input.Changed) -> None:
         q = event.value.strip().lower()
         if q:
-            self._filtered = [
+            self._filtered = sort_tunnels_by_usage([
                 t for t in self._all_tunnels
                 if q in t["name"].lower()
                 or q in t["remote"].lower()
                 or q in t.get("description", "").lower()
-            ]
+            ])
         else:
             self._filtered = list(self._all_tunnels)
         self._build_list()

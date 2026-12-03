@@ -60,6 +60,11 @@ del directorio `config/` para que el host pueda seguir editándolo.
 `{id}` es el id lógico del YAML (sin `:rev`). En type=`both`, el reverse
 runtime es `{id}:rev` (campos `reverse_status` / `reverse_traffic_*`).
 
+La lista `tunnels` de `GET /api/tunnels` viene ordenada por uso:
+`connect_count` descendente, luego `last_used` descendente (sin uso al
+final), luego `name` A-Z. Cada ítem incluye `connect_count` (int ≥ 0) y
+`last_used` (ISO 8601 con zona, o `null`).
+
 ## Ejemplo de snapshot (datos ficticios)
 
 ```json
@@ -87,7 +92,9 @@ runtime es `{id}:rev` (campos `reverse_status` / `reverse_traffic_*`).
       "traffic_history": [0, 0, 1024, 4096],
       "reverse_status": null,
       "reverse_traffic_bps": 0,
-      "reverse_traffic_history": []
+      "reverse_traffic_history": [],
+      "connect_count": 5,
+      "last_used": "2026-12-03T19:10:00+00:00"
     }
   ]
 }

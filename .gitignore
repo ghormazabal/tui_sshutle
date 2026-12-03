@@ -7,6 +7,8 @@ __pycache__/
 # Configuración y secretos del operador (nunca publicar)
 config/tunnels.yaml
 config/tunnels.yaml.bak
+config/tunnel_usage.json
+config/tunnel_usage.json.bak
 config/ssh/
 !config/ssh/.gitkeep
 

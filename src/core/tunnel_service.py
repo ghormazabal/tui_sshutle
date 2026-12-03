@@ -17,6 +17,7 @@ from typing import Any
 from src.core.config_manager import get_squid_config, get_tunnels, save_tunnels
 from src.core.docker_manager import DockerManager
 from src.core.tunnel_manager import TunnelManager, TunnelStatus
+from src.core.usage_store import get_usage, record_connect, sort_tunnels_by_usage
 
 
 # Estados en los que un túnel se considera "en curso" (no se vuelve a conectar).
@@ -59,6 +60,9 @@ class TunnelService:
         - status / latency del proceso principal
         - status del reverse (si type=both)
         - tráfico actual e historial (bytes/s, últimos 60 s)
+        - connect_count / last_used (uso persistente)
+
+        La lista ``tunnels`` se ordena por uso (más usados primero).
         """
         tm = TunnelManager.get()
         tunnels_out: list[dict[str, Any]] = []
@@ -89,6 +93,7 @@ class TunnelService:
                 tm.get_traffic_history(tid + ":rev") if t_type == "both" else []
             )
 
+            usage = get_usage(tid)
             item = {
                 "id": tid,
                 "name": tunnel.get("name", tid),
@@ -100,6 +105,8 @@ class TunnelService:
                 "remote_port": tunnel.get("remote_port"),
                 "squid": bool(tunnel.get("squid")),
                 "depends_on": tunnel.get("depends_on"),
+                "connect_count": usage["connect_count"],
+                "last_used": usage["last_used"],
                 "status": status,
                 "latency": latency,
                 "reverse_status": rev_status,
@@ -117,6 +124,8 @@ class TunnelService:
                 counts["connecting"] += 1
             else:
                 counts["other"] += 1
+
+        tunnels_out = sort_tunnels_by_usage(tunnels_out)
 
         squid_cfg = get_squid_config()
         return {
@@ -196,6 +205,7 @@ class TunnelService:
                 name=f"reverse-{tunnel_id}",
             ).start()
 
+        record_connect(tunnel_id)
         return True, f"Conexión de '{tunnel.get('name', tunnel_id)}' iniciada"
 
     @classmethod
